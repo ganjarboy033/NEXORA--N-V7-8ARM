@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -371,49 +372,93 @@ internal fun CloudSelectionToolbar(
     }
 
     safeDeleteEntries?.let { entries ->
+        val runCloudSafeDelete: (List<SyncedFileEntry>, com.nexoracloud.app.data.sync.SafeDeleteTarget) -> Unit = { snapshot, target ->
+            safeDeleteEntries = null
+            onClear()
+            val taskId = "sd_cloud_del_${System.currentTimeMillis()}"
+            com.nexoracloud.app.util.GlobalTaskProgressManager.start(
+                ctx = ctx,
+                taskId = taskId,
+                kind = com.nexoracloud.app.util.GlobalTaskKind.DELETE,
+                title = "Menghapus Berkas (${snapshot.size})",
+                totalCount = snapshot.size,
+                activeFileName = snapshot.firstOrNull()?.primaryName.orEmpty(),
+                routeTarget = "sync_scan",
+            )
+            scope.launch {
+                val res = CrossCloudSyncEngine.executeCloudAndPrepareLocal(ctx, settings, snapshot, target)
+                if (res.cloudDeletedCount > 0) {
+                    Graph.log.ok("Aman Dihapus batch ${res.cloudDeletedCount} berkas dari ${source.displayName}")
+                }
+                if (res.pendingLocalItems.isNotEmpty()) {
+                    val ids = res.pendingLocalItems.map { it.id }.toSet()
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        pendingLocalDeleteIds = ids
+                        runCatching {
+                            val sender = MediaStore.createDeleteRequest(
+                                ctx.contentResolver,
+                                res.pendingLocalItems.map { it.uri },
+                            ).intentSender
+                            localDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                            com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                                ctx = ctx,
+                                taskId = taskId,
+                                success = true,
+                                title = "Konfirmasi Hapus Lokal",
+                                message = "Cloud dihapus: ${res.cloudDeletedCount} • Menunggu izin hapus ${ids.size} lokal",
+                                routeTarget = "sync_scan",
+                                actionLabel = "Tinjau",
+                            )
+                        }.onFailure {
+                            com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                                ctx = ctx,
+                                taskId = taskId,
+                                success = false,
+                                title = "Gagal Hapus Lokal",
+                                message = it.message ?: "Gagal meminta izin hapus",
+                                routeTarget = "sync_scan",
+                                actionLabel = "Tinjau",
+                            )
+                        }
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            res.pendingLocalItems.forEach { m -> runCatching { ctx.contentResolver.delete(m.uri, null, null) } }
+                            Graph.indexDb.removeItems(ids.map { com.nexoracloud.app.data.index.NexoraIndexDb.localItemKey(it) })
+                        }
+                        com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                            ctx = ctx,
+                            taskId = taskId,
+                            success = res.cloudFailedCount == 0,
+                            title = "Penghapusan Selesai",
+                            message = "${ids.size} lokal & ${res.cloudDeletedCount} cloud dihapus",
+                            routeTarget = "sync_scan",
+                            actionLabel = "Tinjau",
+                        )
+                    }
+                } else {
+                    val msg = if (res.cloudFailedCount == 0) {
+                        "${res.cloudDeletedCount} berkas dihapus aman"
+                    } else {
+                        "${res.cloudDeletedCount} dihapus, ${res.cloudFailedCount} gagal"
+                    }
+                    com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                        ctx = ctx,
+                        taskId = taskId,
+                        success = res.cloudFailedCount == 0,
+                        title = if (res.cloudFailedCount == 0) "Penghapusan Selesai" else "Penghapusan Selesai dengan Catatan",
+                        message = msg,
+                        routeTarget = "sync_scan",
+                        actionLabel = "Tinjau",
+                    )
+                }
+            }
+        }
         SafeDeleteSheet(
             entries = entries,
             settings = settings,
             onDismiss = { safeDeleteEntries = null },
-            onExecute = { target ->
-                val snapshot = entries.toList()
-                safeDeleteEntries = null
-                onClear()
-                scope.launch {
-                    val res = CrossCloudSyncEngine.executeCloudAndPrepareLocal(ctx, settings, snapshot, target)
-                    if (res.cloudDeletedCount > 0) {
-                        Graph.log.ok("Aman Dihapus batch ${res.cloudDeletedCount} berkas dari ${source.displayName}")
-                    }
-                    if (res.pendingLocalItems.isNotEmpty()) {
-                        val ids = res.pendingLocalItems.map { it.id }.toSet()
-                        if (Build.VERSION.SDK_INT >= 30) {
-                            pendingLocalDeleteIds = ids
-                            runCatching {
-                                val sender = MediaStore.createDeleteRequest(
-                                    ctx.contentResolver,
-                                    res.pendingLocalItems.map { it.uri },
-                                ).intentSender
-                                localDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
-                            }.onFailure {
-                                Toast.makeText(ctx, "Gagal meminta izin hapus lokal: ${it.message}", Toast.LENGTH_LONG).show()
-                            }
-                        } else {
-                            withContext(Dispatchers.IO) {
-                                res.pendingLocalItems.forEach { m -> runCatching { ctx.contentResolver.delete(m.uri, null, null) } }
-                                Graph.indexDb.removeItems(ids.map { com.nexoracloud.app.data.index.NexoraIndexDb.localItemKey(it) })
-                            }
-                            Toast.makeText(ctx, "Salinan lokal dihapus aman", Toast.LENGTH_SHORT).show()
-                        }
-                    } else {
-                        val msg = if (res.cloudFailedCount == 0) {
-                            "${res.cloudDeletedCount} berkas dihapus aman"
-                        } else {
-                            "${res.cloudDeletedCount} dihapus, ${res.cloudFailedCount} gagal"
-                        }
-                        Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
+            onExecute = { target -> runCloudSafeDelete(entries.toList(), target) },
+            onExecuteEntries = { subset, target -> runCloudSafeDelete(subset, target) },
         )
     }
 
@@ -527,6 +572,7 @@ fun OnlinePhotosView(
     onOpen: (List<CloudMediaItem>, Int) -> Unit,
     onOpenTelegramLogin: () -> Unit,
     onOpenProviderSettings: ((GallerySource) -> Unit)? = null,
+    onOpenDualPaneFm: ((GallerySource) -> Unit)? = null,
 ) {
     val t = Nx.tokens
     val ctx = LocalContext.current
@@ -551,10 +597,50 @@ fun OnlinePhotosView(
         }
     }
     var filter by rememberSaveable(source) { mutableStateOf(OnlineMediaFilter.ALL) }
+    var selectedTgFolderKey by rememberSaveable(source) { mutableStateOf("") }
     var selectedIds by remember(source) { mutableStateOf(emptySet<String>()) }
     var showChannelChecklist by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var loggingOut by remember { mutableStateOf(false) }
+
+    val tgDynamicFolderChips = remember(source, settings.readChatFolders, auth.selfChatId, baseItems) {
+        if (source != GallerySource.TELEGRAM) return@remember emptyList<Pair<String, String>>()
+        val out = LinkedHashMap<String, String>()
+        val canonicalMap = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeFolderMap(
+            settings.readChatFolders,
+            auth.selfChatId,
+        )
+        canonicalMap.forEach { (chatId, folders) ->
+            val chatTitle = if (chatId == com.nexoracloud.app.data.tdlib.TelegramFolderFilter.SAVED_MESSAGES_CANONICAL_ID) {
+                "Saved Messages"
+            } else {
+                baseItems.firstOrNull {
+                    com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(it.chatId, auth.selfChatId) == chatId
+                }?.folder?.substringBefore('/')?.takeIf { it.isNotBlank() } ?: "Channel $chatId"
+            }
+            val cleanFolders = folders.filter {
+                it != com.nexoracloud.app.data.tdlib.TelegramFolderFilter.ALL_FOLDERS &&
+                    !com.nexoracloud.app.data.tdlib.TelegramFolderFilter.isSpecialToken(it)
+            }
+            if (cleanFolders.isEmpty()) {
+                out["chat:$chatId"] = chatTitle
+            } else {
+                out["chat:$chatId"] = chatTitle
+                cleanFolders.sorted().forEach { fp ->
+                    out["path:$chatId:$fp"] = fp
+                }
+            }
+        }
+        // Tambahkan juga sub-folder virtual nyata yang muncul di item tercentang agar selalu lengkap
+        baseItems.forEach { item ->
+            val fp = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.normalizeFolderPath(item.folder)
+            if (fp.isNotBlank()) {
+                val cId = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(item.chatId, auth.selfChatId)
+                out.putIfAbsent("path:$cId:$fp", fp)
+            }
+        }
+        out.entries.map { it.key to it.value }
+    }
 
     LaunchedEffect(tick) {
         if (tick > 0) CloudGalleryStore.load(source, settings, force = true)
@@ -562,18 +648,43 @@ fun OnlinePhotosView(
 
     BackHandler(enabled = selectedIds.isNotEmpty()) { selectedIds = emptySet() }
 
-    val disguisedCount = remember(baseItems) {
-        baseItems.count { it.magic.status == MagicStatus.DISGUISED_FILE }
+    val folderScopedItems = remember(baseItems, selectedTgFolderKey, source, auth.selfChatId) {
+        if (source != GallerySource.TELEGRAM || selectedTgFolderKey.isBlank()) {
+            baseItems
+        } else if (selectedTgFolderKey.startsWith("chat:")) {
+            val targetId = selectedTgFolderKey.removePrefix("chat:").toLongOrNull() ?: return@remember baseItems
+            baseItems.filter {
+                com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(it.chatId, auth.selfChatId) == targetId
+            }
+        } else if (selectedTgFolderKey.startsWith("path:")) {
+            val rest = selectedTgFolderKey.removePrefix("path:")
+            val targetId = rest.substringBefore(':').toLongOrNull() ?: 0L
+            val targetPath = rest.substringAfter(':').trim('/')
+            baseItems.filter {
+                val cId = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(it.chatId, auth.selfChatId)
+                val itemPath = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.normalizeFolderPath(it.folder)
+                cId == targetId && (
+                    itemPath.equals(targetPath, ignoreCase = true) ||
+                        itemPath.startsWith("$targetPath/", ignoreCase = true)
+                    )
+            }
+        } else {
+            baseItems
+        }
     }
-    val docsCount = remember(baseItems) {
-        baseItems.count { (it.isDocument || it.isAudio) && it.magic.status != MagicStatus.DISGUISED_FILE }
+
+    val disguisedCount = remember(folderScopedItems) {
+        folderScopedItems.count { it.magic.status == MagicStatus.DISGUISED_FILE }
     }
-    val visibleItems = remember(baseItems, filter) {
+    val docsCount = remember(folderScopedItems) {
+        folderScopedItems.count { (it.isDocument || it.isAudio) && it.magic.status != MagicStatus.DISGUISED_FILE }
+    }
+    val visibleItems = remember(folderScopedItems, filter) {
         when (filter) {
-            OnlineMediaFilter.ALL -> baseItems
-            OnlineMediaFilter.MEDIA -> baseItems.filter { !it.isDocument && !it.isAudio && it.magic.status != MagicStatus.DISGUISED_FILE }
-            OnlineMediaFilter.DOCS -> baseItems.filter { (it.isDocument || it.isAudio) && it.magic.status != MagicStatus.DISGUISED_FILE }
-            OnlineMediaFilter.DISGUISED -> baseItems.filter { it.magic.status == MagicStatus.DISGUISED_FILE }
+            OnlineMediaFilter.ALL -> folderScopedItems
+            OnlineMediaFilter.MEDIA -> folderScopedItems.filter { !it.isDocument && !it.isAudio && it.magic.status != MagicStatus.DISGUISED_FILE }
+            OnlineMediaFilter.DOCS -> folderScopedItems.filter { (it.isDocument || it.isAudio) && it.magic.status != MagicStatus.DISGUISED_FILE }
+            OnlineMediaFilter.DISGUISED -> folderScopedItems.filter { it.magic.status == MagicStatus.DISGUISED_FILE }
             OnlineMediaFilter.DUPLICATES -> emptyList()
         }
     }
@@ -811,6 +922,26 @@ fun OnlinePhotosView(
                             ) {
                                 Icon(Icons.Rounded.Refresh, "Muat ulang ${source.displayName}", tint = t.palette.text, modifier = Modifier.size(18.dp))
                             }
+                            if (onOpenDualPaneFm != null) {
+                                Row(
+                                    Modifier
+                                        .clip(CircleShape)
+                                        .background(t.accent.copy(alpha = 0.20f))
+                                        .pressable { onOpenDualPaneFm(source) }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                        .testTag("online_open_dual_pane_fm_${source.name.lowercase()}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Folder, "File Manager", tint = t.accent, modifier = Modifier.size(15.dp))
+                                    Text(
+                                        "File Manager",
+                                        color = t.accent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
                             if (source != GallerySource.LOCAL && (source != GallerySource.TELEGRAM || auth.ready)) {
                                 val logoutLabel = when (source) {
                                     GallerySource.TELEGRAM -> "Logout Akun ${auth.accountSummary()}"
@@ -839,6 +970,62 @@ fun OnlinePhotosView(
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.sp,
                                     )
+                                }
+                            }
+                        }
+                        if (source == GallerySource.TELEGRAM && tgDynamicFolderChips.isNotEmpty()) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 14.dp, vertical = 2.dp)
+                                    .testTag("tg_dynamic_folders_row"),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val allActive = selectedTgFolderKey.isBlank()
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (allActive) t.accent.copy(alpha = 0.28f) else t.palette.surface.copy(alpha = 0.65f))
+                                        .pressable { selectedTgFolderKey = "" }
+                                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Folder, null, tint = if (allActive) t.accent else t.palette.muted, modifier = Modifier.size(13.dp))
+                                    Text(
+                                        "Semua Sumber",
+                                        color = if (allActive) t.accent else t.palette.text,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.5.sp,
+                                    )
+                                }
+                                tgDynamicFolderChips.forEach { (key, label) ->
+                                    val isSel = selectedTgFolderKey == key
+                                    Row(
+                                        Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isSel) t.accent else t.palette.surface.copy(alpha = 0.65f))
+                                            .pressable { selectedTgFolderKey = if (isSel) "" else key }
+                                            .padding(horizontal = 11.dp, vertical = 6.dp)
+                                            .testTag("tg_folder_chip_${label.lowercase()}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Folder,
+                                            null,
+                                            tint = if (isSel) Color.White else Color(0xFFFBBF24),
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            label,
+                                            color = if (isSel) Color.White else t.palette.text,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.5.sp,
+                                        )
+                                    }
                                 }
                             }
                         }

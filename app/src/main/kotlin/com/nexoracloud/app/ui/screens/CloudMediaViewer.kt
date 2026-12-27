@@ -753,53 +753,94 @@ fun CloudMediaViewer(
     }
 
     safeDeleteEntries?.let { entries ->
+        val runViewerSafeDelete: (List<SyncedFileEntry>, SafeDeleteTarget) -> Unit = { snapshot, target ->
+            safeDeleteEntries = null
+            val taskId = "sd_viewer_del_${System.currentTimeMillis()}"
+            com.nexoracloud.app.util.GlobalTaskProgressManager.start(
+                ctx = ctx,
+                taskId = taskId,
+                kind = com.nexoracloud.app.util.GlobalTaskKind.DELETE,
+                title = "Menghapus Berkas (${snapshot.size})",
+                totalCount = snapshot.size,
+                activeFileName = snapshot.firstOrNull()?.primaryName.orEmpty(),
+                routeTarget = "sync_scan",
+            )
+            scope.launch {
+                val res = CrossCloudSyncEngine.executeCloudAndPrepareLocal(ctx, settings, snapshot, target)
+                if (target == SafeDeleteTarget.CLOUD_ONLY || target == SafeDeleteTarget.ALL_LOCATIONS) {
+                    val deletedCloudIds = snapshot.flatMap { e ->
+                        e.cloudLocations.mapNotNull { it.cloudItem?.id }
+                    }.toSet()
+                    removedIds = removedIds + deletedCloudIds
+                }
+                if (res.cloudDeletedCount > 0) {
+                    Graph.log.ok("Aman Dihapus: ${res.cloudDeletedCount} berkas cloud dihapus")
+                }
+                if (res.pendingLocalItems.isNotEmpty()) {
+                    val ids = res.pendingLocalItems.map { it.id }.toSet()
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        pendingLocalDeleteIds = ids
+                        runCatching {
+                            val sender = MediaStore.createDeleteRequest(
+                                ctx.contentResolver,
+                                res.pendingLocalItems.map { it.uri },
+                            ).intentSender
+                            localDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                            com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                                ctx = ctx,
+                                taskId = taskId,
+                                success = true,
+                                title = "Konfirmasi Hapus Lokal",
+                                message = "Cloud dihapus: ${res.cloudDeletedCount} • Menunggu izin hapus ${ids.size} lokal",
+                                routeTarget = "sync_scan",
+                                actionLabel = "Tinjau",
+                            )
+                        }.onFailure {
+                            com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                                ctx = ctx,
+                                taskId = taskId,
+                                success = false,
+                                title = "Gagal Hapus Lokal",
+                                message = it.message ?: "Gagal meminta izin hapus",
+                                routeTarget = "sync_scan",
+                                actionLabel = "Tinjau",
+                            )
+                        }
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            res.pendingLocalItems.forEach { m -> runCatching { ctx.contentResolver.delete(m.uri, null, null) } }
+                            Graph.indexDb.removeItems(ids.map { com.nexoracloud.app.data.index.NexoraIndexDb.localItemKey(it) })
+                        }
+                        com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                            ctx = ctx,
+                            taskId = taskId,
+                            success = res.cloudFailedCount == 0,
+                            title = "Penghapusan Selesai",
+                            message = "Salinan lokal dihapus aman",
+                            routeTarget = "sync_scan",
+                            actionLabel = "Tinjau",
+                        )
+                    }
+                } else {
+                    com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                        ctx = ctx,
+                        taskId = taskId,
+                        success = res.cloudFailedCount == 0,
+                        title = if (res.cloudFailedCount == 0) "Penghapusan Selesai" else "Penghapusan Gagal",
+                        message = if (res.cloudFailedCount == 0) "${res.cloudDeletedCount} salinan cloud dihapus aman"
+                        else "${res.cloudFailedCount} berkas gagal dihapus",
+                        routeTarget = "sync_scan",
+                        actionLabel = "Tinjau",
+                    )
+                }
+            }
+        }
         SafeDeleteSheet(
             entries = entries,
             settings = settings,
             onDismiss = { safeDeleteEntries = null },
-            onExecute = { target ->
-                val snapshot = entries.toList()
-                safeDeleteEntries = null
-                scope.launch {
-                    busyLabel = "Mengeksekusi Aman Dihapus…"
-                    val res = CrossCloudSyncEngine.executeCloudAndPrepareLocal(ctx, settings, snapshot, target)
-                    if (target == SafeDeleteTarget.CLOUD_ONLY || target == SafeDeleteTarget.ALL_LOCATIONS) {
-                        val deletedCloudIds = snapshot.flatMap { e ->
-                            e.cloudLocations.mapNotNull { it.cloudItem?.id }
-                        }.toSet()
-                        removedIds = removedIds + deletedCloudIds
-                    }
-                    if (res.cloudDeletedCount > 0) {
-                        Graph.log.ok("Aman Dihapus: ${res.cloudDeletedCount} berkas cloud dihapus")
-                    }
-                    if (res.pendingLocalItems.isNotEmpty()) {
-                        val ids = res.pendingLocalItems.map { it.id }.toSet()
-                        if (Build.VERSION.SDK_INT >= 30) {
-                            pendingLocalDeleteIds = ids
-                            runCatching {
-                                val sender = MediaStore.createDeleteRequest(
-                                    ctx.contentResolver,
-                                    res.pendingLocalItems.map { it.uri },
-                                ).intentSender
-                                localDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
-                            }.onFailure {
-                                Toast.makeText(ctx, "Gagal meminta izin hapus lokal: ${it.message}", Toast.LENGTH_LONG).show()
-                            }
-                        } else {
-                            withContext(Dispatchers.IO) {
-                                res.pendingLocalItems.forEach { m -> runCatching { ctx.contentResolver.delete(m.uri, null, null) } }
-                                Graph.indexDb.removeItems(ids.map { com.nexoracloud.app.data.index.NexoraIndexDb.localItemKey(it) })
-                            }
-                            Toast.makeText(ctx, "Salinan lokal dihapus aman", Toast.LENGTH_SHORT).show()
-                        }
-                    } else if (res.cloudDeletedCount > 0) {
-                        Toast.makeText(ctx, "${res.cloudDeletedCount} salinan cloud dihapus aman", Toast.LENGTH_SHORT).show()
-                    } else if (res.cloudFailedCount > 0) {
-                        Toast.makeText(ctx, "${res.cloudFailedCount} berkas gagal dihapus", Toast.LENGTH_LONG).show()
-                    }
-                    busyLabel = null
-                }
-            },
+            onExecute = { target -> runViewerSafeDelete(entries.toList(), target) },
+            onExecuteEntries = { subset, target -> runViewerSafeDelete(subset, target) },
         )
     }
 }

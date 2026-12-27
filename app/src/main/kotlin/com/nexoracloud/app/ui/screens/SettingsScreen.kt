@@ -406,6 +406,14 @@ fun SettingsScreen(
                         tag = "settings_row_open_with",
                         keywords = "buka dengan pemutar videoview mediaplayer exoplayer gambar video musik audio arsip zip teks kode pdf magic bytes selalu pakai ini",
                     ),
+                    SettingsMenuItem(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = "Highlight File & Auto-Locate",
+                        subtitle = "Efek kedip 5 detik, Mode RGB, Neon Ungu & warna kustom",
+                        route = "highlight_settings",
+                        tag = "settings_row_highlight",
+                        keywords = "highlight kedip rgb pelangi neon ungu kuning emas cyan auto locate lihat file notifikasi riwayat",
+                    ),
                 ),
             ),
             SettingsSectionGroup(

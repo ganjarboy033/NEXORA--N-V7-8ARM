@@ -124,7 +124,7 @@ private enum class SyncFilterTab(val label: String) {
     SAFE_IN_CLOUD("Sudah Aman di Cloud"),
     VERIFIED_CLEAN("Verifikasi Anti-Korup"),
     INTERNAL_DUPLICATE("Duplikat Internal"),
-    UNBACKED_UP("Belum Ter-backup"),
+    UNBACKED_UP("Tunggal / Belum Aman"),
     ALL("Semua"),
 }
 
@@ -340,23 +340,49 @@ fun SyncSafeDeleteScreen(
     LaunchedEffect(scanNonce) {
         scanning = true
         progressMsg = "Memuat daftar cloud yang terhubung…"
+        val scanTaskId = "sd_scan_${System.currentTimeMillis()}"
+        com.nexoracloud.app.util.GlobalTaskProgressManager.start(
+            ctx = ctx,
+            taskId = scanTaskId,
+            kind = com.nexoracloud.app.util.GlobalTaskKind.SCAN,
+            title = "Memindai Lokal & Cloud",
+            totalCount = 100,
+            activeFileName = progressMsg,
+            routeTarget = "sync_scan",
+        )
         CrossCloudSyncEngine.triggerMissingCloudLoads(settings)
         delay(650L)
         val media = if (localMedia.isNotEmpty()) localMedia else if (hasMediaAccess(ctx)) MediaRepository.load(ctx) else emptyList()
-        val scanned = CrossCloudSyncEngine.scanAll(ctx, media) { msg -> progressMsg = msg }
+        val scanned = CrossCloudSyncEngine.scanAll(ctx, media) { msg ->
+            progressMsg = msg
+            val match = Regex("\\((\\d+)/(\\d+)\\)").find(msg)
+            val pctFrac = if (match != null) {
+                val d = match.groupValues[1].toFloatOrNull() ?: 1f
+                val tot = (match.groupValues[2].toFloatOrNull() ?: 1f).coerceAtLeast(1f)
+                (d / tot).coerceIn(0.05f, 0.95f)
+            } else 0.5f
+            com.nexoracloud.app.util.GlobalTaskProgressManager.update(
+                ctx = ctx,
+                taskId = scanTaskId,
+                doneCount = (pctFrac * 100).toInt(),
+                totalCount = 100,
+                activeFileName = msg,
+                fractionOverride = pctFrac,
+            )
+        }
         entries = scanned
         scanning = false
         val safeFound = scanned.count { it.category == SyncCategory.SAFE_IN_CLOUD }
         val dupFound = scanned.count { it.category == SyncCategory.INTERNAL_DUPLICATE }
-        if (safeFound + dupFound > 0) {
-            ToastEngine.show(
-                title = "Duplikat Cloud & Lokal Terdeteksi",
-                message = "$safeFound aman di cloud • $dupFound duplikat internal siap ditinjau.",
-                kind = ToastKind.DUPLICATE,
-                actions = listOf(ToastAction("Lihat", "toast_dup_view", routeTarget = "sync_scan")),
-                ctx = ctx,
-            )
-        }
+        com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+            ctx = ctx,
+            taskId = scanTaskId,
+            success = true,
+            title = "Pemindaian Selesai",
+            message = "$safeFound aman di cloud • $dupFound duplikat • ${scanned.count { it.isSingleCopy }} tunggal",
+            routeTarget = "sync_scan",
+            actionLabel = "Tinjau",
+        )
     }
 
     BackHandler(enabled = true) {
@@ -940,18 +966,25 @@ fun SyncSafeDeleteScreen(
                                             }
                                         }
                                         if (isUnbacked) {
+                                            val isCloudOnly = entry.isCloudOnlySingle
+                                            val badgeColor = if (isCloudOnly) Color(0xFF0EA5E9) else Color(0xFFD97706)
                                             Row(
                                                 Modifier
                                                     .clip(CircleShape)
-                                                    .background(Color(0xFFF59E0B).copy(alpha = 0.18f))
+                                                    .background(badgeColor.copy(alpha = 0.18f))
                                                     .padding(horizontal = 7.dp, vertical = 2.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                                             ) {
-                                                Icon(Icons.Rounded.WarningAmber, null, tint = Color(0xFFD97706), modifier = Modifier.size(11.dp))
+                                                Icon(
+                                                    if (isCloudOnly) Icons.Rounded.CloudDone else Icons.Rounded.WarningAmber,
+                                                    null,
+                                                    tint = badgeColor,
+                                                    modifier = Modifier.size(11.dp),
+                                                )
                                                 Text(
-                                                    "Belum Ter-backup",
-                                                    color = Color(0xFFD97706),
+                                                    entry.statusBadgeLabel,
+                                                    color = badgeColor,
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.ExtraBold,
                                                 )
@@ -1117,9 +1150,99 @@ fun SyncSafeDeleteScreen(
 
     val sheetEntries = deleteOverrideEntries ?: selectedEntries
     if (showSafeDeleteSheet && sheetEntries.isNotEmpty()) {
-        val snapshot = sheetEntries.toList()
+        val initialSnapshot = sheetEntries.toList()
+        val runSyncSafeDelete: (List<SyncedFileEntry>, SafeDeleteTarget) -> Unit = { snapshot, target ->
+            showSafeDeleteSheet = false
+            deleteOverrideEntries = null
+            deleteInitialTarget = null
+            executingDelete = true
+            val taskId = "sd_sync_del_${System.currentTimeMillis()}"
+            com.nexoracloud.app.util.GlobalTaskProgressManager.start(
+                ctx = ctx,
+                taskId = taskId,
+                kind = com.nexoracloud.app.util.GlobalTaskKind.DELETE,
+                title = "Menghapus Berkas (${snapshot.size})",
+                totalCount = snapshot.size,
+                activeFileName = snapshot.firstOrNull()?.primaryName.orEmpty(),
+                routeTarget = "sync_scan",
+            )
+            scope.launch {
+                val res = CrossCloudSyncEngine.executeCloudAndPrepareLocal(ctx, settings, snapshot, target)
+                if (res.cloudDeletedCount > 0) {
+                    Graph.log.ok("Aman Dihapus: ${res.cloudDeletedCount} berkas cloud dihapus")
+                }
+                if (res.pendingLocalItems.isNotEmpty()) {
+                    val ids = res.pendingLocalItems.map { it.id }.toSet()
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        pendingLocalDeleteIds = ids
+                        runCatching {
+                            val sender = MediaStore.createDeleteRequest(
+                                ctx.contentResolver,
+                                res.pendingLocalItems.map { it.uri },
+                            ).intentSender
+                            localDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                            com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                                ctx = ctx,
+                                taskId = taskId,
+                                success = true,
+                                title = "Konfirmasi Hapus Lokal",
+                                message = "Cloud dihapus: ${res.cloudDeletedCount} • Menunggu izin hapus ${ids.size} lokal",
+                                routeTarget = "sync_scan",
+                                actionLabel = "Tinjau",
+                            )
+                        }.onFailure {
+                            executingDelete = false
+                            com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                                ctx = ctx,
+                                taskId = taskId,
+                                success = false,
+                                title = "Gagal Hapus Lokal",
+                                message = it.message ?: "Gagal meminta izin hapus",
+                                routeTarget = "sync_scan",
+                                actionLabel = "Tinjau",
+                            )
+                        }
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            res.pendingLocalItems.forEach { m -> runCatching { ctx.contentResolver.delete(m.uri, null, null) } }
+                        }
+                        onLocalDeleted(ids)
+                        executingDelete = false
+                        selectedIds = emptySet()
+                        scanNonce++
+                        com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                            ctx = ctx,
+                            taskId = taskId,
+                            success = res.cloudFailedCount == 0,
+                            title = "Penghapusan Selesai",
+                            message = "${ids.size} lokal & ${res.cloudDeletedCount} cloud dihapus",
+                            routeTarget = "sync_scan",
+                            actionLabel = "Tinjau",
+                        )
+                    }
+                } else {
+                    executingDelete = false
+                    selectedIds = emptySet()
+                    scanNonce++
+                    val msg = if (res.cloudFailedCount == 0) {
+                        "${res.cloudDeletedCount} salinan cloud dihapus aman"
+                    } else {
+                        "${res.cloudDeletedCount} dihapus, ${res.cloudFailedCount} gagal"
+                    }
+                    com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                        ctx = ctx,
+                        taskId = taskId,
+                        success = res.cloudFailedCount == 0,
+                        title = if (res.cloudFailedCount == 0) "Penghapusan Selesai" else "Penghapusan Selesai dengan Catatan",
+                        message = msg,
+                        routeTarget = "sync_scan",
+                        actionLabel = "Tinjau",
+                    )
+                }
+            }
+        }
         SafeDeleteSheet(
-            entries = snapshot,
+            entries = initialSnapshot,
             settings = settings,
             initialTarget = deleteInitialTarget,
             onDismiss = {
@@ -1127,51 +1250,8 @@ fun SyncSafeDeleteScreen(
                 deleteOverrideEntries = null
                 deleteInitialTarget = null
             },
-            onExecute = { target ->
-                showSafeDeleteSheet = false
-                executingDelete = true
-                scope.launch {
-                    val res = CrossCloudSyncEngine.executeCloudAndPrepareLocal(ctx, settings, snapshot, target)
-                    if (res.cloudDeletedCount > 0) {
-                        Graph.log.ok("Aman Dihapus: ${res.cloudDeletedCount} berkas cloud dihapus")
-                    }
-                    if (res.pendingLocalItems.isNotEmpty()) {
-                        val ids = res.pendingLocalItems.map { it.id }.toSet()
-                        if (Build.VERSION.SDK_INT >= 30) {
-                            pendingLocalDeleteIds = ids
-                            runCatching {
-                                val sender = MediaStore.createDeleteRequest(
-                                    ctx.contentResolver,
-                                    res.pendingLocalItems.map { it.uri },
-                                ).intentSender
-                                localDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
-                            }.onFailure {
-                                executingDelete = false
-                                Toast.makeText(ctx, "Gagal meminta izin hapus lokal: ${it.message}", Toast.LENGTH_LONG).show()
-                            }
-                        } else {
-                            withContext(Dispatchers.IO) {
-                                res.pendingLocalItems.forEach { m -> runCatching { ctx.contentResolver.delete(m.uri, null, null) } }
-                            }
-                            onLocalDeleted(ids)
-                            executingDelete = false
-                            selectedIds = emptySet()
-                            scanNonce++
-                            Toast.makeText(ctx, "Penghapusan aman selesai", Toast.LENGTH_SHORT).show()
-                        }
-                    } else {
-                        executingDelete = false
-                        selectedIds = emptySet()
-                        scanNonce++
-                        val msg = if (res.cloudFailedCount == 0) {
-                            "${res.cloudDeletedCount} salinan cloud dihapus aman"
-                        } else {
-                            "${res.cloudDeletedCount} dihapus, ${res.cloudFailedCount} gagal"
-                        }
-                        Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
+            onExecute = { target -> runSyncSafeDelete(initialSnapshot, target) },
+            onExecuteEntries = { subset, target -> runSyncSafeDelete(subset, target) },
         )
     }
 

@@ -113,6 +113,8 @@ fun ToastEngineOverlay(
 ) {
     val cfg by ToastEngine.config.collectAsState()
     val toast by ToastEngine.current.collectAsState()
+    val globalProgress by com.nexoracloud.app.util.GlobalTaskProgressManager.state.collectAsState()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
 
     val isTop = cfg.position == ToastPosition.TOP
     Box(
@@ -124,8 +126,9 @@ fun ToastEngineOverlay(
             },
         contentAlignment = if (isTop) Alignment.TopCenter else Alignment.BottomCenter,
     ) {
+        val activeOverlayToast = if (cfg.style != ToastStyle.NATIVE) toast else null
         AnimatedContent(
-            targetState = toast,
+            targetState = activeOverlayToast,
             transitionSpec = {
                 val enter = slideInVertically(spring(dampingRatio = 0.72f, stiffness = 420f)) { h ->
                     if (isTop) -h else h
@@ -137,11 +140,11 @@ fun ToastEngineOverlay(
             },
             label = "toast_engine_overlay",
         ) { active ->
-            if (active != null && cfg.style != ToastStyle.NATIVE) {
+            if (active != null) {
                 val swipeMod = Modifier.pointerInput(active.id, isTop) {
                     detectVerticalDragGestures { _, drag ->
                         if ((isTop && drag < -14f) || (!isTop && drag > 14f)) {
-                            ToastEngine.dismiss()
+                            ToastEngine.dismiss(fromUser = true)
                         }
                     }
                 }
@@ -150,6 +153,55 @@ fun ToastEngineOverlay(
                     ToastStyle.LIQUID_BAR -> LiquidBarToastCard(active, swipeMod, onNavigateRoute)
                     ToastStyle.CLASSIC_NOTIF -> ClassicNotifToastCard(active, swipeMod, onNavigateRoute)
                     ToastStyle.NATIVE -> Unit
+                }
+            } else {
+                val bgTask = globalProgress
+                if (bgTask != null && bgTask.status == com.nexoracloud.app.util.GlobalTaskStatus.RUNNING) {
+                    val accent = when (bgTask.kind) {
+                        com.nexoracloud.app.util.GlobalTaskKind.BACKUP -> Color(0xFF38BDF8)
+                        com.nexoracloud.app.util.GlobalTaskKind.DELETE -> Color(0xFFF59E0B)
+                        com.nexoracloud.app.util.GlobalTaskKind.SCAN -> Nx.tokens.accent
+                    }
+                    Row(
+                        Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xEA120E20))
+                            .border(1.dp, accent.copy(alpha = 0.6f), CircleShape)
+                            .clickable {
+                                if (cfg.style == ToastStyle.NATIVE) {
+                                    onNavigateRoute(bgTask.routeTarget)
+                                } else {
+                                    com.nexoracloud.app.util.GlobalTaskProgressManager.reopenOverlay(ctx)
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("global_progress_mini_pill"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            progress = { bgTask.fraction.coerceIn(0.05f, 1f) },
+                            modifier = Modifier.size(16.dp),
+                            color = accent,
+                            trackColor = accent.copy(alpha = 0.22f),
+                            strokeWidth = 2.dp,
+                        )
+                        Text(
+                            "${bgTask.kind.label} ${bgTask.percent}%",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.5.sp,
+                        )
+                        if (bgTask.totalCount > 0) {
+                            Text(
+                                "${bgTask.doneCount}/${bgTask.totalCount}",
+                                color = Color(0xFFCBC4E2),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -214,7 +266,7 @@ private fun DynamicIslandToastCard(
                 Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .clickable { ToastEngine.dismiss() }
+                    .clickable { ToastEngine.dismiss(fromUser = true) }
                     .semantics { contentDescription = "Tutup notifikasi" }
                     .testTag("toast_dismiss_btn"),
                 contentAlignment = Alignment.Center,
@@ -223,12 +275,24 @@ private fun DynamicIslandToastCard(
             }
         }
         toast.progress?.let { p ->
-            LinearProgressIndicator(
-                progress = { p.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape),
-                color = accent,
-                trackColor = accent.copy(alpha = 0.2f),
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LinearProgressIndicator(
+                    progress = { p.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape),
+                    color = accent,
+                    trackColor = accent.copy(alpha = 0.2f),
+                )
+                if (toast.progressMeta.isNotBlank()) {
+                    Text(
+                        toast.progressMeta,
+                        color = Color(0xFFCBC4E2),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         if (toast.actions.isNotEmpty()) {
             Row(
@@ -246,7 +310,7 @@ private fun DynamicIslandToastCard(
                             .clickable {
                                 act.onClick()
                                 act.routeTarget?.let { onNavigateRoute(it) }
-                                ToastEngine.dismiss()
+                                ToastEngine.dismiss(fromUser = !toast.autoDismiss)
                             }
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                             .testTag(act.tag.ifBlank { "toast_action_${act.label.lowercase(Locale.ROOT)}" }),
@@ -350,7 +414,7 @@ private fun LiquidBarToastCard(
                     Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .clickable { ToastEngine.dismiss() }
+                        .clickable { ToastEngine.dismiss(fromUser = true) }
                         .testTag("toast_dismiss_btn"),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -358,12 +422,24 @@ private fun LiquidBarToastCard(
                 }
             }
             toast.progress?.let { p ->
-                LinearProgressIndicator(
-                    progress = { p.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
-                    color = accent,
-                    trackColor = accent.copy(alpha = 0.18f),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LinearProgressIndicator(
+                        progress = { p.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                        color = accent,
+                        trackColor = accent.copy(alpha = 0.18f),
+                    )
+                    if (toast.progressMeta.isNotBlank()) {
+                        Text(
+                            toast.progressMeta,
+                            color = t.palette.muted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             if (toast.actions.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
@@ -376,7 +452,7 @@ private fun LiquidBarToastCard(
                                 .clickable {
                                     act.onClick()
                                     act.routeTarget?.let { onNavigateRoute(it) }
-                                    ToastEngine.dismiss()
+                                    ToastEngine.dismiss(fromUser = !toast.autoDismiss)
                                 }
                                 .padding(horizontal = 14.dp, vertical = 10.dp)
                                 .testTag(act.tag.ifBlank { "toast_action_${act.label.lowercase(Locale.ROOT)}" }),
@@ -444,12 +520,24 @@ private fun ClassicNotifToastCard(
                 }
             }
             toast.progress?.let { p ->
-                LinearProgressIndicator(
-                    progress = { p.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
-                    color = accent,
-                    trackColor = accent.copy(alpha = 0.18f),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LinearProgressIndicator(
+                        progress = { p.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                        color = accent,
+                        trackColor = accent.copy(alpha = 0.18f),
+                    )
+                    if (toast.progressMeta.isNotBlank()) {
+                        Text(
+                            toast.progressMeta,
+                            color = t.palette.muted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             Row(
                 Modifier.fillMaxWidth(),
@@ -465,7 +553,7 @@ private fun ClassicNotifToastCard(
                             .clickable {
                                 act.onClick()
                                 act.routeTarget?.let { onNavigateRoute(it) }
-                                ToastEngine.dismiss()
+                                ToastEngine.dismiss(fromUser = !toast.autoDismiss)
                             }
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                             .testTag(act.tag.ifBlank { "toast_action_${act.label.lowercase(Locale.ROOT)}" }),
@@ -478,7 +566,7 @@ private fun ClassicNotifToastCard(
                     Modifier
                         .heightIn(min = 48.dp)
                         .clip(CircleShape)
-                        .clickable { ToastEngine.dismiss() }
+                        .clickable { ToastEngine.dismiss(fromUser = true) }
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                         .testTag("toast_dismiss_btn"),
                     contentAlignment = Alignment.Center,

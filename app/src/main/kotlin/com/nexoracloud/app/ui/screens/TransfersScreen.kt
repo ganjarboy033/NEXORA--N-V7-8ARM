@@ -250,6 +250,34 @@ fun TransfersScreen(
     }
 
     fun handleHistoryItemClick(tr: Transfer) {
+        if (tr.status == TransferStatus.DONE) {
+            val isLocalDest = !tr.upload && !tr.savedUri.isNullOrBlank()
+            val src = if (isLocalDest) {
+                com.nexoracloud.app.data.GallerySource.LOCAL
+            } else {
+                com.nexoracloud.app.data.gallerySourceFromTransferTarget(tr.target)
+            }
+            val folder = if (isLocalDest) {
+                tr.localPathOrUri.substringBeforeLast('/', "").ifBlank { "/storage/emulated/0/Download" }
+            } else {
+                tr.remoteFolderPath
+            }
+            com.nexoracloud.app.data.FileLocateBus.emit(
+                com.nexoracloud.app.data.FileLocateRequest(
+                    source = src,
+                    folderPath = folder,
+                    fileName = tr.savedDisplayName.ifBlank { tr.name },
+                    fileId = tr.id,
+                    sizeBytes = tr.total,
+                    checksumSha256 = tr.checksumSha256,
+                    mime = tr.mime,
+                    timestampMs = tr.timestampMs,
+                    localPathOrUri = tr.savedUri ?: tr.localPathOrUri,
+                    preferDualPane = true,
+                ),
+            )
+            return
+        }
         when (advCfg.historyClickAction) {
             SettingsStore.HISTORY_CLICK_OPEN -> openTransferFile(ctx, tr, onOpenCloudSource)
             SettingsStore.HISTORY_CLICK_FOLDER -> openTransferFolder(ctx, tr, onOpenCloudSource)

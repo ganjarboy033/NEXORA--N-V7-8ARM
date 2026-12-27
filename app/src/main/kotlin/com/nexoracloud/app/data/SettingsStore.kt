@@ -130,6 +130,24 @@ class SettingsStore(context: Context) {
     ); private set
     var performanceConfig by mutableStateOf(loadPerformanceConfig()); private set
 
+    // --- Pengaturan Highlight File & Auto-Locate ---
+    var fileHighlightConfig by mutableStateOf(
+        FileHighlightConfig(
+            enabled = sp.getBoolean(KEY_HL_ENABLED, true),
+            mode = FileHighlightMode.fromId(sp.getString(KEY_HL_MODE, FileHighlightMode.NEON_PURPLE.id)),
+            customColorArgb = sp.getLong(KEY_HL_CUSTOM_ARGB, 0xFF38BDF8L),
+        ),
+    ); private set
+
+    fun updateFileHighlightConfig(cfg: FileHighlightConfig) {
+        fileHighlightConfig = cfg
+        sp.edit()
+            .putBoolean(KEY_HL_ENABLED, cfg.enabled)
+            .putString(KEY_HL_MODE, cfg.mode.id)
+            .putLong(KEY_HL_CUSTOM_ARGB, cfg.customColorArgb)
+            .apply()
+    }
+
     private fun loadPerformanceConfig(): PerformanceConfig {
         val basePreset = PerformancePreset.fromId(sp.getString(KEY_PERF_PRESET, PerformancePreset.STANDARD.id))
         val d = basePreset.toConfig()
@@ -1708,6 +1726,11 @@ class SettingsStore(context: Context) {
         const val KEY_PERF_AUTO_SMART_INDEX = "perf_auto_smart_index"
         const val KEY_PERF_ORBIT_FULL_FX = "perf_orbit_full_fx"
         const val KEY_PERF_FLIP_LOCK_SENSOR = "perf_flip_lock_sensor"
+
+        // --- Kunci Highlight File & Auto-Locate ---
+        const val KEY_HL_ENABLED = "file_highlight_enabled"
+        const val KEY_HL_MODE = "file_highlight_mode"
+        const val KEY_HL_CUSTOM_ARGB = "file_highlight_custom_argb"
 
         // --- Kunci Mode Aplikasi & Sakelar Fitur Baru ---
         const val KEY_SETTINGS_GRID_MODE = "settings_grid_mode"

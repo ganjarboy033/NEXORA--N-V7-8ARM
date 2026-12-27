@@ -696,6 +696,10 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                     actions = listOf(ToastAction("Lihat", "toast_done_view", routeTarget = "transfers")),
                     ctx = ctx,
                 )
+                _transfers.value.firstOrNull { it.id == id }?.let { doneItem ->
+                    val remaining = _transfers.value.count { it.runningOrQueued }
+                    com.nexoracloud.app.util.TransferCompletionNotifier.notifyCompleted(ctx, doneItem, remaining)
+                }
                 _changeTick.update { it + 1 }
             }
 
@@ -732,6 +736,10 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                     actions = listOf(ToastAction("Lihat", "toast_dl_view", routeTarget = "transfers")),
                     ctx = ctx,
                 )
+                _transfers.value.firstOrNull { it.id == id }?.let { doneItem ->
+                    val remaining = _transfers.value.count { it.runningOrQueued }
+                    com.nexoracloud.app.util.TransferCompletionNotifier.notifyCompleted(ctx, doneItem, remaining)
+                }
             }
 
             "cloud_dl" -> {
@@ -794,6 +802,10 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                     actions = listOf(ToastAction("Lihat", "toast_cdl_view", routeTarget = "transfers")),
                     ctx = ctx,
                 )
+                _transfers.value.firstOrNull { it.id == id }?.let { doneItem ->
+                    val remaining = _transfers.value.count { it.runningOrQueued }
+                    com.nexoracloud.app.util.TransferCompletionNotifier.notifyCompleted(ctx, doneItem, remaining)
+                }
             }
 
             "xcloud" -> {
@@ -926,9 +938,19 @@ class TransferManager(context: Context, private val td: TdRepository, private va
     }
 
     fun enqueueUploads(requests: List<UploadRequest>) {
-        if (requests.isEmpty()) return
+        enqueueUploadsTracked(requests)
+    }
+
+    /** Menambahkan unggahan ke antrean global dan mengembalikan daftar Transfer ID untuk pemantauan progress. */
+    fun enqueueUploadsTracked(
+        requests: List<UploadRequest>,
+        suppressInitialToast: Boolean = false,
+    ): List<String> {
+        if (requests.isEmpty()) return emptyList()
+        val createdIds = ArrayList<String>(requests.size)
         requests.forEach { r ->
             val id = newId("up")
+            createdIds += id
             val (durableUri, stagedPath) = prepareDurableSourceUri(id, r.uri, r.name)
             val payload = JSONObject()
                 .put("uri", durableUri.toString())
@@ -973,17 +995,20 @@ class TransferManager(context: Context, private val td: TdRepository, private va
         }
         flushQueueToDisk()
         ensureService()
-        ToastEngine.show(
-            title = "${requests.size} Unggahan Ditambahkan",
-            message = "Tujuan: ${targetLabel(requests.first().target)}",
-            kind = ToastKind.TRANSFER,
-            actions = listOf(
-                ToastAction("Jeda", "toast_enq_pause") { pauseAll() },
-                ToastAction("Lihat", "toast_enq_view", routeTarget = "transfers"),
-                ToastAction("Batal", "toast_enq_cancel") { cancelAll() },
-            ),
-            ctx = ctx,
-        )
+        if (!suppressInitialToast) {
+            ToastEngine.show(
+                title = "${requests.size} Unggahan Ditambahkan",
+                message = "Tujuan: ${targetLabel(requests.first().target)}",
+                kind = ToastKind.TRANSFER,
+                actions = listOf(
+                    ToastAction("Jeda", "toast_enq_pause") { pauseAll() },
+                    ToastAction("Lihat", "toast_enq_view", routeTarget = "transfers"),
+                    ToastAction("Batal", "toast_enq_cancel") { cancelAll() },
+                ),
+                ctx = ctx,
+            )
+        }
+        return createdIds
     }
 
     fun enqueueDownload(

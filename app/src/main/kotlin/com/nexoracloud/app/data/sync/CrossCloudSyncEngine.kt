@@ -44,6 +44,21 @@ data class SyncedFileEntry(
     val previewLocal: MediaItem? get() = locations.firstNotNullOfOrNull { it.localItem }
     val previewCloud: CloudMediaItem? get() = locations.firstNotNullOfOrNull { it.cloudItem }
     val isSingleCopy: Boolean get() = locations.size <= 1
+    /** Berkas yang sudah punya >= 2 salinan (masuk Tab 1: Aman Dihapus). */
+    val isSafeMultiCopy: Boolean get() = locations.size >= 2
+    /** Berkas tunggal yang hanya tersimpan di Cloud (tidak ada di Lokal). */
+    val isCloudOnlySingle: Boolean get() = isSingleCopy && !hasLocal && hasCloud
+    /** Berkas tunggal yang hanya tersimpan di Lokal (belum ter-backup ke Cloud mana pun). */
+    val isLocalOnlySingle: Boolean get() = isSingleCopy && hasLocal && !hasCloud
+    /** Label badge akurat agar file cloud-only tidak salah dilabeli 'Belum Ter-backup'. */
+    val statusBadgeLabel: String
+        get() = when {
+            hasLocal && hasCloud -> SyncCategory.SAFE_IN_CLOUD.label
+            locations.size >= 2 -> SyncCategory.INTERNAL_DUPLICATE.label
+            isCloudOnlySingle -> "Hanya di Cloud"
+            isLocalOnlySingle -> "Belum Ter-backup (Hanya di Lokal)"
+            else -> category.label
+        }
 
     fun locationSummary(): String {
         val names = distinctSources.map {

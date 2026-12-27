@@ -76,6 +76,8 @@ data class NexoraToast(
     val message: String = "",
     val kind: ToastKind = ToastKind.INFO,
     val progress: Float? = null,
+    val progressMeta: String = "",
+    val autoDismiss: Boolean = true,
     val actions: List<ToastAction> = emptyList(),
     val durationMs: Long = 3500L,
     val timestampMs: Long = System.currentTimeMillis(),
@@ -210,9 +212,46 @@ object ToastEngine {
         }
     }
 
-    fun dismiss() {
+    /**
+     * Menampilkan notifikasi progress persisten (tidak auto-dismiss selama proses masih berjalan)
+     * yang otomatis mengikuti mode default pengguna (Dynamic Island / Liquid Bar / Classic Notif).
+     */
+    fun showProgress(
+        title: String,
+        message: String,
+        progress: Float,
+        progressMeta: String,
+        kind: ToastKind = ToastKind.TRANSFER,
+        actions: List<ToastAction> = emptyList(),
+        routeHint: String? = null,
+        ctx: Context? = null,
+    ) {
+        ctx?.let { ensureInit(it) }
+        val cfg = _config.value
+        if (cfg.style == ToastStyle.NATIVE) return
+        val existing = _current.value
+        val nextId = if (existing != null && !existing.autoDismiss) existing.id else seq.getAndIncrement()
+        dismissJob?.cancel()
+        _current.value = NexoraToast(
+            id = nextId,
+            title = title,
+            message = message,
+            kind = kind,
+            progress = progress.coerceIn(0f, 1f),
+            progressMeta = progressMeta,
+            autoDismiss = false,
+            actions = actions.take(3),
+            durationMs = 0L,
+            timestampMs = System.currentTimeMillis(),
+        )
+    }
+
+    fun dismiss(fromUser: Boolean = false) {
         dismissJob?.cancel()
         _current.value = null
+        if (fromUser) {
+            GlobalTaskProgressManager.onOverlayDismissedByUser()
+        }
     }
 
     private fun isScreenInteractive(ctx: Context): Boolean = runCatching {

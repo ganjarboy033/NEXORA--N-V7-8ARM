@@ -89,6 +89,7 @@ fun CosmicOrbitOverlay(
     theme: CosmicOrbitTheme,
     connectedProviders: Set<String> = emptySet(),
     onNavigate: (StorageDestination) -> Unit,
+    onOpenDualPane: ((StorageDestination) -> Unit)? = null,
 ) {
     if (!controller.isVisible) return
 
@@ -96,6 +97,7 @@ fun CosmicOrbitOverlay(
     val density = LocalDensity.current
     val transfers by Graph.transfers.transfers.collectAsState()
     var showTransferSummary by remember { mutableStateOf(false) }
+    var dualPaneMode by remember { mutableStateOf(false) }
 
     val queueCount = remember(transfers) { transfers.count { it.status == TransferStatus.QUEUED } }
     val runningCount = remember(transfers) { transfers.count { it.status == TransferStatus.RUNNING } }
@@ -526,6 +528,10 @@ fun CosmicOrbitOverlay(
                                 }
                                 if (node.destination == StorageDestination.DataTransfer) {
                                     showTransferSummary = true
+                                } else if (dualPaneMode && onOpenDualPane != null) {
+                                    controller.close(config)
+                                    dualPaneMode = false
+                                    onOpenDualPane(node.destination)
                                 } else {
                                     controller.selectNode(globalIndex, config, onNavigate)
                                 }
@@ -533,6 +539,45 @@ fun CosmicOrbitOverlay(
                         )
                     },
             )
+        }
+
+        if (onOpenDualPane != null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 56.dp)
+                    .clip(CircleShape)
+                    .background(theme.nodeBackground.copy(alpha = 0.88f))
+                    .border(1.dp, if (dualPaneMode) Color(0xFF38BDF8) else theme.nodeBorder, CircleShape)
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                    .testTag("orbit_dual_pane_toggle"),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(if (!dualPaneMode) theme.secondaryGlow.copy(alpha = 0.45f) else Color.Transparent)
+                        .pointerInput(Unit) { detectTapGestures { dualPaneMode = false } }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text("Galeri", color = theme.textColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                Box(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(if (dualPaneMode) Color(0xFF38BDF8).copy(alpha = 0.32f) else Color.Transparent)
+                        .pointerInput(Unit) { detectTapGestures { dualPaneMode = true } }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        "Dual-Pane FM",
+                        color = if (dualPaneMode) Color(0xFF7DD3FC) else theme.textColor.copy(alpha = 0.82f),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
         }
 
         if (showTransferSummary) {

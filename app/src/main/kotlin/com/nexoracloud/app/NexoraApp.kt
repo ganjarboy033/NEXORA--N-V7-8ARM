@@ -248,7 +248,8 @@ private val orbitRoutes = setOf(
 /** Kedalaman layar: menentukan arah transisi (maju = geser dari kanan). */
 private val subRoutes = setOf(
     "app_mode", "performance", "wakelock", "appearance", "app_identity", "orbit_settings", "toast_settings",
-    "gallery_settings", "automation_settings", "open_with_settings", "local_data", "developer_options",
+    "gallery_settings", "automation_settings", "open_with_settings", "highlight_settings", "dual_pane_fm",
+    "local_data", "developer_options",
     "cloud", "transfers", "transfer_advanced", "device_channels", "sources", "api_scopes", "duplicates", "trash", "activity", "storage",
     "sync_scan", "backup", "folder_rules", "cross_folder", "general", "behavior", "privacy", "memory", "about", "debug", "health_logs",
 )
@@ -276,6 +277,7 @@ private fun parentOf(
     route == "orbit_settings" -> orbitSettingsParent
     route == "transfer_advanced" -> transferAdvParent
     route == "sync_scan" -> syncScanParent
+    route == "dual_pane_fm" -> ""
     route in subRoutes -> "settings"
     route == "login" || route == "login_add" || route == "channels" -> telegramParent
     else -> ""
@@ -300,6 +302,8 @@ fun NexoraApp(settings: SettingsStore) {
     var orbitSettingsParent by rememberSaveable { mutableStateOf("settings") }
     var transferAdvParent by rememberSaveable { mutableStateOf("settings") }
     var appIdentityParent by rememberSaveable { mutableStateOf("settings") }
+    var dualPaneRightSource by rememberSaveable { mutableStateOf(GallerySource.TELEGRAM) }
+    var pendingLocateRequest by remember { mutableStateOf<com.nexoracloud.app.data.FileLocateRequest?>(null) }
     val settingsScroll = rememberScrollState()
     var settingsSearchQuery by remember { mutableStateOf("") }
     val appearanceScroll = rememberScrollState()
@@ -429,6 +433,18 @@ fun NexoraApp(settings: SettingsStore) {
                 route = "device_channels"
                 ShortcutNavigationBus.consume()
             }
+        }
+    }
+    LaunchedEffect(Unit) {
+        com.nexoracloud.app.data.FileLocateBus.consumePending()?.let { req ->
+            dualPaneRightSource = if (req.source == GallerySource.LOCAL) GallerySource.TELEGRAM else req.source
+            pendingLocateRequest = req
+            route = "dual_pane_fm"
+        }
+        com.nexoracloud.app.data.FileLocateBus.events.collect { req ->
+            dualPaneRightSource = if (req.source == GallerySource.LOCAL) GallerySource.TELEGRAM else req.source
+            pendingLocateRequest = req
+            route = "dual_pane_fm"
         }
     }
     val flipLockActive = settings.bool("app_lock") &&
@@ -827,6 +843,20 @@ fun NexoraApp(settings: SettingsStore) {
                 "gallery_settings" -> GallerySettingsScreen(settings = settings, onBack = { route = "settings" })
                 "automation_settings" -> AutomationSettingsScreen(settings = settings, onBack = { route = "settings" })
                 "open_with_settings" -> OpenWithSettingsScreen(settings = settings, onBack = { route = "settings" })
+                "highlight_settings" -> com.nexoracloud.app.ui.screens.HighlightSettingsScreen(
+                    settings = settings,
+                    padding = subPadding,
+                    onBack = { route = "settings" },
+                )
+                "dual_pane_fm" -> com.nexoracloud.app.ui.screens.DualPaneFileManagerScreen(
+                    settings = settings,
+                    padding = subPadding,
+                    initialLeftSource = GallerySource.LOCAL,
+                    initialRightSource = dualPaneRightSource,
+                    locateRequest = pendingLocateRequest,
+                    onLocateConsumed = { pendingLocateRequest = null },
+                    onBack = { route = "" },
+                )
                 "local_data" -> LocalDataSettingsScreen(settings = settings, onBack = { route = "settings" })
                 "developer_options" -> DeveloperOptionsScreen(settings = settings, onBack = { route = "settings" })
                 "performance" -> PerformanceModeScreen(
@@ -1246,6 +1276,10 @@ fun NexoraApp(settings: SettingsStore) {
                                 onOpen = openCloud,
                                 onOpenTelegramLogin = { telegramParent = ""; route = "login" },
                                 onOpenProviderSettings = openProvider,
+                                onOpenDualPaneFm = { src ->
+                                    dualPaneRightSource = if (src == GallerySource.LOCAL) GallerySource.TELEGRAM else src
+                                    route = "dual_pane_fm"
+                                },
                             )
                         }
                     }
@@ -1604,6 +1638,20 @@ fun NexoraApp(settings: SettingsStore) {
                     else -> route = dest.route
                 }
             },
+            onOpenDualPane = { dest ->
+                val targetSrc = when (dest) {
+                    StorageDestination.Telegram -> GallerySource.TELEGRAM
+                    StorageDestination.GoogleDrive -> GallerySource.GOOGLE_DRIVE
+                    StorageDestination.GitHub -> GallerySource.GITHUB
+                    StorageDestination.WebDav -> GallerySource.WEBDAV
+                    StorageDestination.FtpSftp -> GallerySource.FTP_SFTP
+                    StorageDestination.S3 -> GallerySource.S3
+                    StorageDestination.Dropbox -> GallerySource.DROPBOX
+                    else -> GallerySource.TELEGRAM
+                }
+                dualPaneRightSource = targetSrc
+                route = "dual_pane_fm"
+            },
         )
 
         // Penampil media lokal layar penuh (foto & pemutar video ExoPlayer + dock 4 aksi)
@@ -1795,8 +1843,96 @@ fun NexoraApp(settings: SettingsStore) {
             )
         }
 
-        // Dialog "Aman Dihapus" interaktif (Preview + Deteksi Lintas Cloud + Multi-target)
+        // Dialog "Aman Dihapus" interaktif (2 Tab: Aman vs Tunggal, Backup langsung & Guard Kembali)
         pendingSafeDeleteEntries?.let { entries ->
+            val runSafeDelete: (List<com.nexoracloud.app.data.sync.SyncedFileEntry>, com.nexoracloud.app.data.sync.SafeDeleteTarget) -> Unit = { snapshot, target ->
+                pendingSafeDeleteEntries = null
+                val taskId = "sd_del_${System.currentTimeMillis()}"
+                com.nexoracloud.app.util.GlobalTaskProgressManager.start(
+                    ctx = ctx,
+                    taskId = taskId,
+                    kind = com.nexoracloud.app.util.GlobalTaskKind.DELETE,
+                    title = "Menghapus Berkas (${snapshot.size})",
+                    totalCount = snapshot.size,
+                    activeFileName = snapshot.firstOrNull()?.primaryName.orEmpty(),
+                    routeTarget = "sync_scan",
+                )
+                scope.launch {
+                    val res = CrossCloudSyncEngine.executeCloudAndPrepareLocal(ctx, settings, snapshot, target)
+                    if (res.pendingLocalItems.isNotEmpty()) {
+                        val ids = res.pendingLocalItems.map { it.id }.toSet()
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            runCatching {
+                                pendingSafeDeleteIds = ids
+                                val sender = MediaStore.createDeleteRequest(
+                                    ctx.contentResolver,
+                                    res.pendingLocalItems.map { it.uri },
+                                ).intentSender
+                                deleteSafeLocalLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                                    ctx = ctx,
+                                    taskId = taskId,
+                                    success = true,
+                                    title = "Konfirmasi Hapus Lokal",
+                                    message = "Cloud dihapus: ${res.cloudDeletedCount} • Menunggu izin hapus ${ids.size} berkas lokal",
+                                    routeTarget = "sync_scan",
+                                    actionLabel = "Tinjau",
+                                )
+                            }.onFailure {
+                                pendingSafeDeleteIds = emptySet()
+                                closeViewerOnDelete = false
+                                com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                                    ctx = ctx,
+                                    taskId = taskId,
+                                    success = false,
+                                    title = "Gagal Menghapus Lokal",
+                                    message = it.message ?: "Gagal meminta izin hapus",
+                                    routeTarget = "sync_scan",
+                                    actionLabel = "Tinjau",
+                                )
+                            }
+                        } else {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                res.pendingLocalItems.forEach { m -> runCatching { ctx.contentResolver.delete(m.uri, null, null) } }
+                            }
+                            vm.removeLocalIds(ids)
+                            selection = emptySet()
+                            if (closeViewerOnDelete) viewer = null
+                            closeViewerOnDelete = false
+                            vm.refresh()
+                            com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                                ctx = ctx,
+                                taskId = taskId,
+                                success = res.cloudFailedCount == 0,
+                                title = "Penghapusan Selesai",
+                                message = "${ids.size} lokal & ${res.cloudDeletedCount} cloud dihapus",
+                                routeTarget = "sync_scan",
+                                actionLabel = "Tinjau",
+                            )
+                        }
+                    } else {
+                        selection = emptySet()
+                        closeViewerOnDelete = false
+                        val msg = buildString {
+                            if (res.cloudDeletedCount > 0) append("${res.cloudDeletedCount} berkas cloud dihapus")
+                            if (res.cloudFailedCount > 0) {
+                                if (isNotEmpty()) append(", ")
+                                append("${res.cloudFailedCount} gagal")
+                            }
+                            if (isEmpty()) append("Tidak ada berkas yang dihapus")
+                        }
+                        com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                            ctx = ctx,
+                            taskId = taskId,
+                            success = res.cloudFailedCount == 0,
+                            title = if (res.cloudFailedCount == 0) "Penghapusan Selesai" else "Penghapusan Selesai dengan Catatan",
+                            message = msg,
+                            routeTarget = "sync_scan",
+                            actionLabel = "Tinjau",
+                        )
+                    }
+                }
+            }
             SafeDeleteSheet(
                 entries = entries,
                 settings = settings,
@@ -1804,52 +1940,11 @@ fun NexoraApp(settings: SettingsStore) {
                     pendingSafeDeleteEntries = null
                     closeViewerOnDelete = false
                 },
-                onExecute = { target ->
-                    val snapshot = entries
-                    pendingSafeDeleteEntries = null
-                    scope.launch {
-                        val res = CrossCloudSyncEngine.executeCloudAndPrepareLocal(ctx, settings, snapshot, target)
-                        if (res.cloudDeletedCount > 0 || res.cloudFailedCount > 0) {
-                            val msg = buildString {
-                                if (res.cloudDeletedCount > 0) append("${res.cloudDeletedCount} berkas cloud dihapus")
-                                if (res.cloudFailedCount > 0) {
-                                    if (isNotEmpty()) append(", ")
-                                    append("${res.cloudFailedCount} gagal di cloud")
-                                }
-                            }
-                            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
-                        }
-                        if (res.pendingLocalItems.isNotEmpty()) {
-                            val ids = res.pendingLocalItems.map { it.id }.toSet()
-                            if (Build.VERSION.SDK_INT >= 30) {
-                                runCatching {
-                                    pendingSafeDeleteIds = ids
-                                    val sender = MediaStore.createDeleteRequest(
-                                        ctx.contentResolver,
-                                        res.pendingLocalItems.map { it.uri },
-                                    ).intentSender
-                                    deleteSafeLocalLauncher.launch(IntentSenderRequest.Builder(sender).build())
-                                }.onFailure {
-                                    pendingSafeDeleteIds = emptySet()
-                                    closeViewerOnDelete = false
-                                    Toast.makeText(ctx, "Gagal meminta izin hapus: ${it.message}", Toast.LENGTH_SHORT).show()
-                                }
-                            } else {
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    res.pendingLocalItems.forEach { m -> runCatching { ctx.contentResolver.delete(m.uri, null, null) } }
-                                }
-                                vm.removeLocalIds(ids)
-                                selection = emptySet()
-                                if (closeViewerOnDelete) viewer = null
-                                closeViewerOnDelete = false
-                                vm.refresh()
-                                Toast.makeText(ctx, "${ids.size} media lokal dihapus", Toast.LENGTH_SHORT).show()
-                            }
-                        } else {
-                            selection = emptySet()
-                            closeViewerOnDelete = false
-                        }
-                    }
+                onExecute = { target -> runSafeDelete(entries, target) },
+                onExecuteEntries = { subset, target -> runSafeDelete(subset, target) },
+                onRequestTelegramLogin = {
+                    telegramParent = route
+                    route = "login"
                 },
             )
         }

@@ -8,14 +8,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import com.nexoracloud.app.data.FileLocateBus
+import com.nexoracloud.app.data.FileLocateRequest
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.cloud.DropboxAuthManager
 import com.nexoracloud.app.data.cloud.GitHubAuthManager
 import com.nexoracloud.app.data.cloud.GoogleAuthManager
+import com.nexoracloud.app.data.gallerySourceFromTransferTarget
 import com.nexoracloud.app.ui.theme.NexoraTheme
 import com.nexoracloud.app.util.AppIdentityManager
 import com.nexoracloud.app.util.ShortcutNavigationBus
 import com.nexoracloud.app.util.ToastEngine
+import com.nexoracloud.app.util.TransferCompletionNotifier
 import kotlinx.coroutines.launch
 
 /** FragmentActivity (bukan ComponentActivity biasa) karena BiometricPrompt membutuhkannya. */
@@ -62,6 +66,32 @@ class MainActivity : FragmentActivity() {
 
     private fun handleShortcutIntent(intent: Intent?) {
         val act = intent?.action ?: return
+        when (act) {
+            TransferCompletionNotifier.ACTION_OPEN_HISTORY -> {
+                ShortcutNavigationBus.emit(ShortcutNavigationBus.ACTION_TRANSFERS)
+                intent.action = Intent.ACTION_MAIN
+                return
+            }
+            TransferCompletionNotifier.ACTION_LOCATE_FILE -> {
+                val srcRaw = intent.getStringExtra(TransferCompletionNotifier.EXTRA_TARGET_SOURCE).orEmpty()
+                FileLocateBus.emit(
+                    FileLocateRequest(
+                        source = gallerySourceFromTransferTarget(srcRaw),
+                        folderPath = intent.getStringExtra(TransferCompletionNotifier.EXTRA_TARGET_FOLDER).orEmpty(),
+                        fileName = intent.getStringExtra(TransferCompletionNotifier.EXTRA_TARGET_NAME).orEmpty(),
+                        fileId = intent.getStringExtra(TransferCompletionNotifier.EXTRA_TARGET_ID).orEmpty(),
+                        sizeBytes = intent.getLongExtra(TransferCompletionNotifier.EXTRA_TARGET_SIZE, 0L),
+                        checksumSha256 = intent.getStringExtra(TransferCompletionNotifier.EXTRA_TARGET_SHA).orEmpty(),
+                        mime = intent.getStringExtra(TransferCompletionNotifier.EXTRA_TARGET_MIME).orEmpty(),
+                        timestampMs = intent.getLongExtra(TransferCompletionNotifier.EXTRA_TARGET_TS, 0L),
+                        localPathOrUri = intent.getStringExtra(TransferCompletionNotifier.EXTRA_TARGET_LOCAL).orEmpty(),
+                        preferDualPane = true,
+                    ),
+                )
+                intent.action = Intent.ACTION_MAIN
+                return
+            }
+        }
         if (act == ShortcutNavigationBus.ACTION_SYNC_SCAN ||
             act == ShortcutNavigationBus.ACTION_SEARCH ||
             act == ShortcutNavigationBus.ACTION_TRANSFERS ||
