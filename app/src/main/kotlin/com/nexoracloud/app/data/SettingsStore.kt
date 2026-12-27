@@ -27,6 +27,9 @@ object FeatureSwitches {
     const val FLOATING_DEBUG_BUTTON = "floating_debug_button"
     const val SMART_GALLERY_AI_INDEXING = "smart_gallery_ai_indexing"
     const val SHOW_FOLDER_MEDIA_COUNTS = "show_folder_media_counts"
+    const val LIVE_NEW_MEDIA_DETECTION = "live_new_media_detection"
+    const val ACTIVITY_LOG_ENABLED = "activity_log_enabled"
+    const val HEALTH_DIAGNOSTICS_ENABLED = "health_diagnostics_enabled"
 
     val defaults: Map<String, Boolean> = mapOf(
         BG_TRANSFER_ANTIKILL to true,
@@ -40,6 +43,9 @@ object FeatureSwitches {
         FLOATING_DEBUG_BUTTON to false,
         SMART_GALLERY_AI_INDEXING to true,
         SHOW_FOLDER_MEDIA_COUNTS to true,
+        LIVE_NEW_MEDIA_DETECTION to true,
+        ACTIVITY_LOG_ENABLED to true,
+        HEALTH_DIAGNOSTICS_ENABLED to true,
     )
 
     fun defaultOf(key: String): Boolean = defaults[key] ?: false
@@ -55,6 +61,9 @@ object FeatureSwitches {
     @Volatile var floatingDebugButton: Boolean = false
     @Volatile var smartGalleryAiIndexing: Boolean = true
     @Volatile var showFolderMediaCounts: Boolean = true
+    @Volatile var liveNewMediaDetection: Boolean = true
+    @Volatile var activityLogEnabled: Boolean = true
+    @Volatile var healthDiagnosticsEnabled: Boolean = true
 
     fun syncFrom(settings: SettingsStore) {
         bgTransferAntiKill = settings.featureEnabled(BG_TRANSFER_ANTIKILL)
@@ -68,6 +77,9 @@ object FeatureSwitches {
         floatingDebugButton = settings.featureEnabled(FLOATING_DEBUG_BUTTON)
         smartGalleryAiIndexing = settings.featureEnabled(SMART_GALLERY_AI_INDEXING)
         showFolderMediaCounts = settings.featureEnabled(SHOW_FOLDER_MEDIA_COUNTS)
+        liveNewMediaDetection = settings.featureEnabled(LIVE_NEW_MEDIA_DETECTION)
+        activityLogEnabled = settings.featureEnabled(ACTIVITY_LOG_ENABLED)
+        healthDiagnosticsEnabled = settings.featureEnabled(HEALTH_DIAGNOSTICS_ENABLED)
     }
 }
 
@@ -1295,6 +1307,7 @@ class SettingsStore(context: Context) {
                         selectHapticFeedback = ori.selectHapticFeedback,
                     )
                 }
+                setFeatureEnabled(FeatureSwitches.LIVE_NEW_MEDIA_DETECTION, true)
             }
             SettingsCategory.OTOMATISASI -> {
                 put("ab_enabled", false)

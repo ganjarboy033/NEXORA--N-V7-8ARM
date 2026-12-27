@@ -308,47 +308,57 @@ class SafeRegistryStore(context: Context) {
     }
 
     @Synchronized
+    private fun updateRegistry(transform: (List<SafeEntry>) -> List<SafeEntry>) {
+        val next = transform(_entries.value)
+        saveRegistry(next)
+    }
+
+    @Synchronized
     private fun saveRegistry(list: List<SafeEntry>) {
         _entries.value = list
-        val arr = JSONArray()
-        list.forEach { e ->
-            arr.put(
-                JSONObject()
-                    .put("id", e.id)
-                    .put("p", e.partition.name)
-                    .put("rid", e.remoteId)
-                    .put("n", e.name)
-                    .put("f", e.folder)
-                    .put("m", e.mime)
-                    .put("sz", e.sizeBytes)
-                    .put("dt", e.dateMs)
-                    .put("at", e.addedAt)
-                    .put("v", e.isVideo)
-                    .put("tu", e.thumbUrl)
-                    .put("sha", e.sha)
-                    .put("cid", e.chatId)
-                    .put("mid", e.messageId)
-                    .put("fid", e.fileId)
-                    .put("oct", e.originChatTitle)
-                    .put("dur", e.durationMs)
-                    .put("w", e.width)
-                    .put("h", e.height)
-                    .put("lef", e.localEncryptedFile)
-                    .put("lf", e.localFormat.name)
-                    .put("lmid", e.localMediaStoreId),
-            )
-        }
-        val plain = arr.toString().toByteArray(Charsets.UTF_8)
-        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, keystoreKey()) }
-        val ct = c.doFinal(plain)
-        val tmp = File(ctx.filesDir, "safe_registry.enc.tmp")
-        tmp.outputStream().use { out ->
-            out.write(c.iv)
-            out.write(ct)
-        }
-        if (!tmp.renameTo(registryFile)) {
-            tmp.copyTo(registryFile, overwrite = true)
-            tmp.delete()
+        runCatching {
+            val arr = JSONArray()
+            list.forEach { e ->
+                arr.put(
+                    JSONObject()
+                        .put("id", e.id)
+                        .put("p", e.partition.name)
+                        .put("rid", e.remoteId)
+                        .put("n", e.name)
+                        .put("f", e.folder)
+                        .put("m", e.mime)
+                        .put("sz", e.sizeBytes)
+                        .put("dt", e.dateMs)
+                        .put("at", e.addedAt)
+                        .put("v", e.isVideo)
+                        .put("tu", e.thumbUrl)
+                        .put("sha", e.sha)
+                        .put("cid", e.chatId)
+                        .put("mid", e.messageId)
+                        .put("fid", e.fileId)
+                        .put("oct", e.originChatTitle)
+                        .put("dur", e.durationMs)
+                        .put("w", e.width)
+                        .put("h", e.height)
+                        .put("lef", e.localEncryptedFile)
+                        .put("lf", e.localFormat.name)
+                        .put("lmid", e.localMediaStoreId),
+                )
+            }
+            val plain = arr.toString().toByteArray(Charsets.UTF_8)
+            val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, keystoreKey()) }
+            val ct = c.doFinal(plain)
+            val tmp = File(ctx.filesDir, "safe_registry.enc.tmp")
+            tmp.outputStream().use { out ->
+                out.write(c.iv)
+                out.write(ct)
+            }
+            if (!tmp.renameTo(registryFile)) {
+                tmp.copyTo(registryFile, overwrite = true)
+                tmp.delete()
+            }
+        }.onFailure { err ->
+            DebugLogger.safe("WARN", "Gagal menyimpan Safe Registry terenkripsi: ${err.message}")
         }
     }
 
@@ -377,6 +387,7 @@ class SafeRegistryStore(context: Context) {
 
     // --- Proteksi Cloud (Zero-Download / Safe Registry) ---
 
+    @Synchronized
     fun protectCloudItems(items: List<CloudMediaItem>): Int {
         if (items.isEmpty()) return 0
         val current = _entries.value.toMutableList()
@@ -431,6 +442,7 @@ class SafeRegistryStore(context: Context) {
     }
 
     /** Mengeluarkan item cloud dari Aman cukup menghapusnya dari Safe Registry agar tampil normal kembali. */
+    @Synchronized
     fun restoreCloudEntries(entryIds: Set<String>): Int {
         val before = _entries.value.size
         val next = _entries.value.filterNot { it.id in entryIds && it.partition != SafePartition.LOCAL }
@@ -481,7 +493,7 @@ class SafeRegistryStore(context: Context) {
             localFormat = format,
             localMediaStoreId = item.id,
         )
-        saveRegistry(listOf(entry) + _entries.value)
+        updateRegistry { listOf(entry) + it }
         DebugLogger.safe("OK", "Media lokal dipindah ke Aman (${format.ext}): ${item.name}")
         entry
     }
@@ -521,7 +533,7 @@ class SafeRegistryStore(context: Context) {
                 localEncryptedFile = encFile.absolutePath,
                 localFormat = format,
             )
-            saveRegistry(listOf(entry) + _entries.value)
+            updateRegistry { listOf(entry) + it }
             DebugLogger.safe("OK", "Berkas dienkripsi ke Aman Lokal (${format.ext}): $name")
             entry
         }
@@ -576,7 +588,7 @@ class SafeRegistryStore(context: Context) {
             }
         }
         File(entry.localEncryptedFile).delete()
-        saveRegistry(_entries.value.filterNot { it.id == entry.id })
+        updateRegistry { it.filterNot { cur -> cur.id == entry.id } }
         DebugLogger.safe("OK", "Media lokal dipulihkan ke $rel: ${entry.name}")
         uri.toString()
     }
@@ -628,7 +640,7 @@ class SafeRegistryStore(context: Context) {
                 DebugLogger.safe("WARN", "Gagal hapus item Aman ${e.name}: ${it.message}")
             }
         }
-        saveRegistry(_entries.value.filterNot { it.id in ids })
+        updateRegistry { it.filterNot { cur -> cur.id in ids } }
         DebugLogger.safe("INFO", "$deleted item dihapus dari brankas Aman")
         deleted
     }

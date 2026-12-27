@@ -200,7 +200,18 @@ fun SyncSafeDeleteScreen(
 
     val ignoredFolders by EngineStore.ignoredCleanFolders.collectAsState()
     val ignoredFiles by EngineStore.ignoredCleanFiles.collectAsState()
+    val safeEntries by Graph.safeRegistry.entries.collectAsState()
+    val transferChangeTick by Graph.transfers.changeTick.collectAsState()
+    var hasInitialScanCompleted by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) { EngineStore.ensureInit(ctx) }
+
+    // Auto-refresh daftar berkas Aman/Tunggal secara otomatis saatSafeRegistry atau transfer cloud berubah
+    LaunchedEffect(safeEntries.size, transferChangeTick, localMedia.size) {
+        if (hasInitialScanCompleted && !scanning) {
+            scanNonce++
+        }
+    }
 
     val localDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
@@ -350,39 +361,53 @@ fun SyncSafeDeleteScreen(
             activeFileName = progressMsg,
             routeTarget = "sync_scan",
         )
-        CrossCloudSyncEngine.triggerMissingCloudLoads(settings)
-        delay(650L)
-        val media = if (localMedia.isNotEmpty()) localMedia else if (hasMediaAccess(ctx)) MediaRepository.load(ctx) else emptyList()
-        val scanned = CrossCloudSyncEngine.scanAll(ctx, media) { msg ->
-            progressMsg = msg
-            val match = Regex("\\((\\d+)/(\\d+)\\)").find(msg)
-            val pctFrac = if (match != null) {
-                val d = match.groupValues[1].toFloatOrNull() ?: 1f
-                val tot = (match.groupValues[2].toFloatOrNull() ?: 1f).coerceAtLeast(1f)
-                (d / tot).coerceIn(0.05f, 0.95f)
-            } else 0.5f
-            com.nexoracloud.app.util.GlobalTaskProgressManager.update(
+        try {
+            CrossCloudSyncEngine.triggerMissingCloudLoadsAwait(settings, force = scanNonce > 0)
+            val media = if (localMedia.isNotEmpty()) localMedia else if (hasMediaAccess(ctx)) MediaRepository.load(ctx) else emptyList()
+            val scanned = CrossCloudSyncEngine.scanAll(ctx, media) { msg ->
+                progressMsg = msg
+                val match = Regex("\\((\\d+)/(\\d+)\\)").find(msg)
+                val pctFrac = if (match != null) {
+                    val d = match.groupValues[1].toFloatOrNull() ?: 1f
+                    val tot = (match.groupValues[2].toFloatOrNull() ?: 1f).coerceAtLeast(1f)
+                    (d / tot).coerceIn(0.05f, 0.95f)
+                } else 0.5f
+                com.nexoracloud.app.util.GlobalTaskProgressManager.update(
+                    ctx = ctx,
+                    taskId = scanTaskId,
+                    doneCount = (pctFrac * 100).toInt(),
+                    totalCount = 100,
+                    activeFileName = msg,
+                    fractionOverride = pctFrac,
+                )
+            }
+            entries = scanned
+            hasInitialScanCompleted = true
+            val safeFound = scanned.count { it.category == SyncCategory.SAFE_IN_CLOUD }
+            val dupFound = scanned.count { it.category == SyncCategory.INTERNAL_DUPLICATE }
+            com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
                 ctx = ctx,
                 taskId = scanTaskId,
-                doneCount = (pctFrac * 100).toInt(),
-                totalCount = 100,
-                activeFileName = msg,
-                fractionOverride = pctFrac,
+                success = true,
+                title = "Pemindaian Selesai",
+                message = "$safeFound aman di cloud • $dupFound duplikat • ${scanned.count { it.isSingleCopy }} tunggal",
+                routeTarget = "sync_scan",
+                actionLabel = "Tinjau",
             )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
+                ctx = ctx,
+                taskId = scanTaskId,
+                success = false,
+                title = "Pemindaian Gagal",
+                message = e.message ?: "Gagal memindai berkas",
+                routeTarget = "sync_scan",
+            )
+        } finally {
+            scanning = false
         }
-        entries = scanned
-        scanning = false
-        val safeFound = scanned.count { it.category == SyncCategory.SAFE_IN_CLOUD }
-        val dupFound = scanned.count { it.category == SyncCategory.INTERNAL_DUPLICATE }
-        com.nexoracloud.app.util.GlobalTaskProgressManager.finish(
-            ctx = ctx,
-            taskId = scanTaskId,
-            success = true,
-            title = "Pemindaian Selesai",
-            message = "$safeFound aman di cloud • $dupFound duplikat • ${scanned.count { it.isSingleCopy }} tunggal",
-            routeTarget = "sync_scan",
-            actionLabel = "Tinjau",
-        )
     }
 
     BackHandler(enabled = true) {

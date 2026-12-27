@@ -1,15 +1,23 @@
 package com.nexoracloud.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,7 +27,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,18 +39,23 @@ import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Unarchive
@@ -66,19 +78,28 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import com.nexoracloud.app.data.CloudGalleryStore
 import com.nexoracloud.app.data.DualPaneArchiveHelper
+import com.nexoracloud.app.data.DualPaneBookmark
+import com.nexoracloud.app.data.DualPaneBookmarkStore
 import com.nexoracloud.app.data.DualPaneEntry
 import com.nexoracloud.app.data.DualPaneRepository
 import com.nexoracloud.app.data.FileLocateRequest
@@ -87,9 +108,16 @@ import com.nexoracloud.app.data.LocalRootOption
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.SmartFallbackMatch
 import com.nexoracloud.app.data.blinkHighlight
+import com.nexoracloud.app.ui.components.DualPaneBookmarksDialog
+import com.nexoracloud.app.ui.components.DualPaneMassAction
+import com.nexoracloud.app.ui.components.DualPaneMassActionDialog
+import com.nexoracloud.app.ui.components.DualPanePropertiesDialog
 import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.theme.Nx
+import com.nexoracloud.app.util.mimeFromName
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -148,6 +176,10 @@ fun DualPaneFileManagerScreen(
     var zipDialogTarget by remember { mutableStateOf<Pair<Boolean, List<DualPaneEntry>>?>(null) }
     var zipNameText by remember { mutableStateOf("arsip_nexora") }
     var fallbackMatchDialog by remember { mutableStateOf<SmartFallbackMatch?>(null) }
+    var showMassActionMenu by remember { mutableStateOf(false) }
+    var propertiesTarget by remember { mutableStateOf<List<DualPaneEntry>?>(null) }
+    var showBookmarksDialog by remember { mutableStateOf(false) }
+    var bookmarks by remember { mutableStateOf(DualPaneBookmarkStore.list(ctx)) }
 
     val leftListState = rememberLazyListState()
     val rightListState = rememberLazyListState()
@@ -156,17 +188,19 @@ fun DualPaneFileManagerScreen(
         scope.launch {
             pane.loading = true
             pane.errorMsg = null
-            runCatching {
-                DualPaneRepository.listFolder(ctx, settings, pane.source, pane.folder, forceRefresh = force)
-            }.onSuccess { list ->
+            try {
+                val list = DualPaneRepository.listFolder(ctx, settings, pane.source, pane.folder, forceRefresh = force)
                 pane.entries = list
                 pane.visibleLimit = 120
-                pane.selectedIds = pane.selectedIds.intersect(list.map { it.id }.toSet())
+                pane.selectedIds = pane.selectedIds.intersect(list.mapTo(HashSet()) { it.id })
                 onLoaded?.invoke()
-            }.onFailure { err ->
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
                 pane.errorMsg = err.message ?: "Gagal memuat folder"
+            } finally {
+                pane.loading = false
             }
-            pane.loading = false
         }
     }
 
@@ -203,12 +237,15 @@ fun DualPaneFileManagerScreen(
                 // Smart Fallback Search (nama berubah atau dipindah)
                 scope.launch {
                     busyLabel = "Mencari file dengan metadata serupa…"
-                    val found = DualPaneRepository.findSmartFallbackMatch(ctx, settings, req)
-                    busyLabel = null
-                    if (found != null) {
-                        fallbackMatchDialog = found
-                    } else {
-                        Toast.makeText(ctx, "File tidak ditemukan di lokasi lama maupun hasil pencarian metadata.", Toast.LENGTH_LONG).show()
+                    try {
+                        val found = DualPaneRepository.findSmartFallbackMatch(ctx, settings, req)
+                        if (found != null) {
+                            fallbackMatchDialog = found
+                        } else {
+                            Toast.makeText(ctx, "File tidak ditemukan di lokasi lama maupun hasil pencarian metadata.", Toast.LENGTH_LONG).show()
+                        }
+                    } finally {
+                        busyLabel = null
                     }
                 }
             }
@@ -221,21 +258,149 @@ fun DualPaneFileManagerScreen(
         activePane.entries.filter { it.id in activePane.selectedIds }
     }
 
+    BackHandler(enabled = activeSelectedEntries.isNotEmpty()) {
+        activePane.selectedIds = emptySet()
+    }
+
     fun runAction(label: String, block: suspend () -> String) {
         scope.launch {
             busyLabel = label
-            runCatching { block() }
-                .onSuccess { msg ->
-                    Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
-                    leftPane.selectedIds = emptySet()
-                    rightPane.selectedIds = emptySet()
-                    loadPane(leftPane, force = leftPane.source != GallerySource.LOCAL)
-                    loadPane(rightPane, force = rightPane.source != GallerySource.LOCAL)
+            try {
+                val msg = block()
+                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                leftPane.selectedIds = emptySet()
+                rightPane.selectedIds = emptySet()
+                loadPane(leftPane, force = leftPane.source != GallerySource.LOCAL)
+                loadPane(rightPane, force = rightPane.source != GallerySource.LOCAL)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                Toast.makeText(ctx, err.message ?: "Operasi gagal", Toast.LENGTH_LONG).show()
+            } finally {
+                busyLabel = null
+            }
+        }
+    }
+
+    suspend fun resolveLocalUriForEntry(entry: DualPaneEntry): Pair<Uri, String> {
+        val file: File = if (entry.source == GallerySource.LOCAL) {
+            entry.localFile ?: error("Berkas lokal tidak ditemukan")
+        } else {
+            val ci = entry.cloudItem ?: error("Item cloud tidak valid")
+            CloudGalleryStore.cacheOffline(ctx, settings, ci)
+        }
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+        val mime = entry.mime.ifBlank { mimeFromName(entry.name) }.ifBlank { "*/*" }
+        return uri to mime
+    }
+
+    fun executeMassAction(action: DualPaneMassAction) {
+        val items = activeSelectedEntries
+        if (items.isEmpty()) return
+        when (action) {
+            DualPaneMassAction.COPY -> {
+                val destSrc = oppositePane.source
+                val destFolder = oppositePane.folder
+                runAction("Menyalin ${items.size} item ke ${destSrc.displayName}…") {
+                    var ok = 0
+                    for (it in items) {
+                        DualPaneRepository.transferEntry(ctx, settings, it, destSrc, destFolder, isMove = false)
+                        ok++
+                    }
+                    "$ok item disalin ke ${destSrc.displayName}"
                 }
-                .onFailure { err ->
-                    Toast.makeText(ctx, err.message ?: "Operasi gagal", Toast.LENGTH_LONG).show()
+            }
+            DualPaneMassAction.MOVE -> {
+                val destSrc = oppositePane.source
+                val destFolder = oppositePane.folder
+                runAction("Memindahkan ${items.size} item ke ${destSrc.displayName}…") {
+                    var ok = 0
+                    for (it in items) {
+                        DualPaneRepository.transferEntry(ctx, settings, it, destSrc, destFolder, isMove = true)
+                        ok++
+                    }
+                    "$ok item dipindahkan ke ${destSrc.displayName}"
                 }
-            busyLabel = null
+            }
+            DualPaneMassAction.LINK -> {
+                val links = items.joinToString("\n") { DualPaneBookmarkStore.buildShareLink(settings, it) }
+                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Nexora Links", links))
+                Toast.makeText(ctx, "${items.size} tautan/path disalin ke clipboard", Toast.LENGTH_SHORT).show()
+            }
+            DualPaneMassAction.RENAME -> {
+                if (items.size == 1) {
+                    val entry = items.first()
+                    renameText = entry.name
+                    renameTarget = activeIsLeft to entry
+                }
+            }
+            DualPaneMassAction.DELETE -> {
+                confirmDeleteTarget = activeIsLeft to items
+            }
+            DualPaneMassAction.COMPRESS -> {
+                val first = items.first()
+                zipNameText = first.name.substringBeforeLast('.').ifBlank { "arsip_nexora" }
+                zipDialogTarget = activeIsLeft to items
+            }
+            DualPaneMassAction.PROPERTIES -> {
+                propertiesTarget = items
+            }
+            DualPaneMassAction.ADD_BOOKMARK -> {
+                val targetFolder = if (items.size == 1 && items.first().isDirectory) items.first().fullPath else activePane.folder
+                val label = if (items.size == 1 && items.first().isDirectory) items.first().name
+                else targetFolder.substringAfterLast('/').ifBlank { activePane.source.displayName }
+                bookmarks = DualPaneBookmarkStore.add(ctx, label, activePane.source, targetFolder)
+                Toast.makeText(ctx, "Ditambahkan ke bookmark: $label", Toast.LENGTH_SHORT).show()
+            }
+            DualPaneMassAction.OPEN_WITH -> {
+                val entry = items.firstOrNull() ?: return
+                if (entry.isDirectory || items.size != 1) return
+                scope.launch {
+                    busyLabel = "Menyiapkan ${entry.name}…"
+                    try {
+                        val (uri, mime) = resolveLocalUriForEntry(entry)
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, mime)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        ctx.startActivity(Intent.createChooser(intent, "Buka dengan").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (e: Throwable) {
+                        Toast.makeText(ctx, e.message ?: "Tidak ada aplikasi untuk membuka berkas ini", Toast.LENGTH_LONG).show()
+                    } finally {
+                        busyLabel = null
+                    }
+                }
+            }
+            DualPaneMassAction.SHARE -> {
+                if (items.any { it.isDirectory }) return
+                scope.launch {
+                    busyLabel = "Menyiapkan berkas untuk dibagikan…"
+                    try {
+                        val resolved = items.map { resolveLocalUriForEntry(it) }
+                        val intent = if (resolved.size == 1) {
+                            val (uri, mime) = resolved.first()
+                            Intent(Intent.ACTION_SEND).apply {
+                                type = mime
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                        } else {
+                            val uris = ArrayList<Uri>(resolved.map { it.first })
+                            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                type = "*/*"
+                                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                        }
+                        ctx.startActivity(Intent.createChooser(intent, "Bagikan ${items.size} file").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (e: Throwable) {
+                        Toast.makeText(ctx, e.message ?: "Gagal membagikan berkas", Toast.LENGTH_LONG).show()
+                    } finally {
+                        busyLabel = null
+                    }
+                }
+            }
         }
     }
 
@@ -279,6 +444,18 @@ fun DualPaneFileManagerScreen(
                     fontSize = 11.sp,
                     maxLines = 1,
                 )
+            }
+            GlassSurface(
+                modifier = Modifier.size(48.dp).testTag("dp_bookmarks_btn"),
+                shape = CircleShape,
+                onClick = {
+                    bookmarks = DualPaneBookmarkStore.list(ctx)
+                    showBookmarksDialog = true
+                },
+            ) {
+                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Bookmarks, "Buka bookmark", tint = t.accent, modifier = Modifier.size(20.dp))
+                }
             }
             GlassSurface(
                 modifier = Modifier.size(48.dp).testTag("dp_swap_btn"),
@@ -355,6 +532,7 @@ fun DualPaneFileManagerScreen(
                         loadPane(leftPane)
                     },
                     onRefresh = { loadPane(leftPane, force = true) },
+                    onOpenMassActions = { activeIsLeft = true; showMassActionMenu = true },
                 )
                 PaneContainer(
                     pane = rightPane,
@@ -377,6 +555,7 @@ fun DualPaneFileManagerScreen(
                         loadPane(rightPane)
                     },
                     onRefresh = { loadPane(rightPane, force = true) },
+                    onOpenMassActions = { activeIsLeft = false; showMassActionMenu = true },
                 )
             }
         } else {
@@ -405,6 +584,7 @@ fun DualPaneFileManagerScreen(
                         loadPane(leftPane)
                     },
                     onRefresh = { loadPane(leftPane, force = true) },
+                    onOpenMassActions = { activeIsLeft = true; showMassActionMenu = true },
                 )
                 PaneContainer(
                     pane = rightPane,
@@ -427,13 +607,15 @@ fun DualPaneFileManagerScreen(
                         loadPane(rightPane)
                     },
                     onRefresh = { loadPane(rightPane, force = true) },
+                    onOpenMassActions = { activeIsLeft = false; showMassActionMenu = true },
                 )
             }
         }
 
-        // Bilah Aksi Lintas Panel (Copy/Upload, Move, Rename, Delete, ZIP, UNZIP)
+        // Bilah Bawah: bertransformasi ke Toolbar Seleksi saat mode seleksi aktif
         val hasSel = activeSelectedEntries.isNotEmpty()
-        val canUnzip = activeSelectedEntries.size == 1 && activeSelectedEntries.first().name.endsWith(".zip", ignoreCase = true)
+        val canUnzip = activeSelectedEntries.size == 1 && !activeSelectedEntries.first().isDirectory &&
+            activeSelectedEntries.first().name.endsWith(".zip", ignoreCase = true)
         GlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -441,62 +623,98 @@ fun DualPaneFileManagerScreen(
             shape = RoundedCornerShape(18.dp),
             strong = true,
         ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ActionDockButton(Icons.Rounded.ContentCopy, "Salin", hasSel) {
-                    val items = activeSelectedEntries
-                    val destSrc = oppositePane.source
-                    val destFolder = oppositePane.folder
-                    runAction("Menyalin ${items.size} item ke ${destSrc.displayName}…") {
-                        var ok = 0
-                        for (it in items) {
-                            DualPaneRepository.transferEntry(ctx, settings, it, destSrc, destFolder, isMove = false)
-                            ok++
-                        }
-                        "$ok item disalin ke ${destSrc.displayName}"
+            if (hasSel) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("dp_selection_toolbar"),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(t.accent.copy(alpha = 0.18f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            "${activeSelectedEntries.size} dipilih",
+                            color = t.accent,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    ActionDockButton(Icons.Rounded.SelectAll, "Pilih Semua", activePane.entries.isNotEmpty(), tag = "dp_sel_all") {
+                        activePane.selectedIds = activePane.entries.mapTo(HashSet()) { it.id }
+                    }
+                    ActionDockButton(Icons.Rounded.Flip, "Balik", activePane.entries.isNotEmpty(), tag = "dp_sel_invert") {
+                        val allIds = activePane.entries.mapTo(HashSet()) { it.id }
+                        activePane.selectedIds = allIds - activePane.selectedIds
+                    }
+                    ActionDockButton(Icons.Rounded.MoreHoriz, "Aksi", true, tag = "dp_sel_actions") {
+                        showMassActionMenu = true
+                    }
+                    ActionDockButton(Icons.Rounded.Close, "Batal", true, tag = "dp_sel_cancel") {
+                        activePane.selectedIds = emptySet()
                     }
                 }
-                ActionDockButton(Icons.AutoMirrored.Rounded.DriveFileMove, "Pindah", hasSel) {
-                    val items = activeSelectedEntries
-                    val destSrc = oppositePane.source
-                    val destFolder = oppositePane.folder
-                    runAction("Memindahkan ${items.size} item ke ${destSrc.displayName}…") {
-                        var ok = 0
-                        for (it in items) {
-                            DualPaneRepository.transferEntry(ctx, settings, it, destSrc, destFolder, isMove = true)
-                            ok++
+            } else {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ActionDockButton(Icons.Rounded.ContentCopy, "Salin", hasSel) { executeMassAction(DualPaneMassAction.COPY) }
+                    ActionDockButton(Icons.AutoMirrored.Rounded.DriveFileMove, "Pindah", hasSel) { executeMassAction(DualPaneMassAction.MOVE) }
+                    ActionDockButton(Icons.Rounded.DriveFileRenameOutline, "Nama", activeSelectedEntries.size == 1) { executeMassAction(DualPaneMassAction.RENAME) }
+                    ActionDockButton(Icons.Rounded.Delete, "Hapus", hasSel) { executeMassAction(DualPaneMassAction.DELETE) }
+                    ActionDockButton(Icons.Rounded.FolderZip, "ZIP", hasSel) { executeMassAction(DualPaneMassAction.COMPRESS) }
+                    ActionDockButton(Icons.Rounded.Unarchive, "Unzip", canUnzip) {
+                        val entry = activeSelectedEntries.first()
+                        val destSrc = activePane.source
+                        val destFolder = activePane.folder
+                        runAction("Mengekstrak ${entry.name}…") {
+                            DualPaneArchiveHelper.unzipEntry(ctx, settings, entry, destSrc, destFolder)
                         }
-                        "$ok item dipindahkan ke ${destSrc.displayName}"
-                    }
-                }
-                ActionDockButton(Icons.Rounded.DriveFileRenameOutline, "Nama", activeSelectedEntries.size == 1) {
-                    val entry = activeSelectedEntries.first()
-                    renameText = entry.name
-                    renameTarget = activeIsLeft to entry
-                }
-                ActionDockButton(Icons.Rounded.Delete, "Hapus", hasSel) {
-                    confirmDeleteTarget = activeIsLeft to activeSelectedEntries
-                }
-                ActionDockButton(Icons.Rounded.FolderZip, "ZIP", hasSel) {
-                    val first = activeSelectedEntries.first()
-                    zipNameText = first.name.substringBeforeLast('.').ifBlank { "arsip_nexora" }
-                    zipDialogTarget = activeIsLeft to activeSelectedEntries
-                }
-                ActionDockButton(Icons.Rounded.Unarchive, "Unzip", canUnzip) {
-                    val entry = activeSelectedEntries.first()
-                    val destSrc = activePane.source
-                    val destFolder = activePane.folder
-                    runAction("Mengekstrak ${entry.name}…") {
-                        DualPaneArchiveHelper.unzipEntry(ctx, settings, entry, destSrc, destFolder)
                     }
                 }
             }
         }
+    }
+
+    if (showMassActionMenu && activeSelectedEntries.isNotEmpty()) {
+        DualPaneMassActionDialog(
+            selected = activeSelectedEntries,
+            targetLabel = oppositePane.source.displayName,
+            onDismiss = { showMassActionMenu = false },
+            onAction = { executeMassAction(it) },
+        )
+    }
+
+    propertiesTarget?.let { entries ->
+        DualPanePropertiesDialog(
+            entries = entries,
+            onDismiss = { propertiesTarget = null },
+        )
+    }
+
+    if (showBookmarksDialog) {
+        DualPaneBookmarksDialog(
+            bookmarks = bookmarks,
+            onDismiss = { showBookmarksDialog = false },
+            onSelect = { bm ->
+                activePane.source = bm.source
+                activePane.folder = bm.folderPath
+                activePane.selectedIds = emptySet()
+                loadPane(activePane, force = false)
+            },
+            onRemove = { bm ->
+                bookmarks = DualPaneBookmarkStore.remove(ctx, bm.id)
+            },
+        )
     }
 
     // Dialog Rename
@@ -646,8 +864,10 @@ private fun PaneContainer(
     onSelectSource: (GallerySource, String?) -> Unit,
     onNavigate: (String) -> Unit,
     onRefresh: () -> Unit,
+    onOpenMassActions: () -> Unit,
 ) {
     val t = Nx.tokens
+    val haptics = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
 
     val paged = remember(pane.entries, pane.visibleLimit) {
@@ -801,78 +1021,172 @@ private fun PaneContainer(
             paged.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth().padding(10.dp), contentAlignment = Alignment.Center) {
                 Text("Folder kosong", color = t.palette.muted, fontSize = 12.sp)
             }
-            else -> LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                itemsIndexed(
-                    items = paged,
-                    key = { _, it -> it.id },
-                ) { _, entry ->
-                    val isSelected = entry.id in pane.selectedIds
-                    val isHl = pane.highlightKey == entry.id
-                    val rowShape = RoundedCornerShape(10.dp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .blinkHighlight(
-                                active = isHl,
-                                config = highlightConfig,
-                                shape = rowShape,
-                                durationMs = 5_000L,
-                                key = "${entry.id}:${pane.highlightNonce}",
-                            )
-                            .clip(rowShape)
-                            .background(
-                                when {
-                                    isSelected -> t.accent.copy(alpha = 0.20f)
-                                    else -> Color.Transparent
-                                },
-                            )
-                            .clickable {
-                                onActivate()
-                                if (entry.isDirectory) {
-                                    onNavigate(entry.fullPath)
-                                } else {
-                                    pane.selectedIds = if (isSelected) pane.selectedIds - entry.id else pane.selectedIds + entry.id
+            else -> {
+                val curPaged by rememberUpdatedState(paged)
+                val curPane by rememberUpdatedState(pane)
+                val curListState by rememberUpdatedState(listState)
+                val curOpenMassActions by rememberUpdatedState(onOpenMassActions)
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .pointerInput(pane.source, pane.folder) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val downTime = System.currentTimeMillis()
+                                    val touchSlop = viewConfiguration.touchSlop
+                                    var isLongPress = false
+                                    while (true) {
+                                        val remaining = viewConfiguration.longPressTimeoutMillis - (System.currentTimeMillis() - downTime)
+                                        if (remaining <= 0L) {
+                                            isLongPress = true
+                                            break
+                                        }
+                                        val ev = withTimeoutOrNull(remaining) { awaitPointerEvent(PointerEventPass.Initial) }
+                                        if (ev == null) {
+                                            isLongPress = true
+                                            break
+                                        }
+                                        val ch = ev.changes.firstOrNull { it.id == down.id }
+                                        if (ch == null || !ch.pressed) break
+                                        val dx = ch.position.x - down.position.x
+                                        val dy = ch.position.y - down.position.y
+                                        if (dx * dx + dy * dy > touchSlop * touchSlop) {
+                                            // Geser cepat sebelum long-press -> scroll daftar biasa
+                                            break
+                                        }
+                                    }
+                                    if (!isLongPress) continue
+                                    val list = curPaged
+                                    val visStart = curListState.layoutInfo.visibleItemsInfo
+                                    val anchorInfo = visStart.firstOrNull {
+                                        down.position.y >= it.offset && down.position.y <= it.offset + it.size
+                                    }
+                                    val anchorIdx = anchorInfo?.index ?: -1
+                                    val anchorEntry = list.getOrNull(anchorIdx) ?: continue
+
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onActivate()
+                                    val baseSelected = curPane.selectedIds
+                                    val wasAlreadySelected = anchorEntry.id in baseSelected
+                                    if (!wasAlreadySelected) {
+                                        curPane.selectedIds = baseSelected + anchorEntry.id
+                                    }
+
+                                    var hasDragged = false
+                                    var lastRangeIdx = anchorIdx
+                                    while (true) {
+                                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                        val ch = ev.changes.firstOrNull { it.id == down.id }
+                                        if (ch == null || !ch.pressed) {
+                                            ch?.consume()
+                                            break
+                                        }
+                                        ch.consume()
+                                        val dx = ch.position.x - down.position.x
+                                        val dy = ch.position.y - down.position.y
+                                        if (!hasDragged && dx * dx + dy * dy > touchSlop * touchSlop) {
+                                            hasDragged = true
+                                        }
+                                        if (hasDragged && list.isNotEmpty()) {
+                                            val vis = curListState.layoutInfo.visibleItemsInfo
+                                            val targetIdx = vis.firstOrNull {
+                                                ch.position.y >= it.offset && ch.position.y <= it.offset + it.size
+                                            }?.index ?: when {
+                                                vis.isEmpty() -> anchorIdx
+                                                ch.position.y < vis.first().offset -> vis.first().index
+                                                else -> vis.last().index
+                                            }
+                                            if (targetIdx != lastRangeIdx || curPane.selectedIds.size <= baseSelected.size + 1) {
+                                                lastRangeIdx = targetIdx
+                                                val lo = minOf(anchorIdx, targetIdx).coerceIn(0, list.lastIndex)
+                                                val hi = maxOf(anchorIdx, targetIdx).coerceIn(0, list.lastIndex)
+                                                val rangeIds = (lo..hi).mapTo(HashSet()) { list[it].id }
+                                                curPane.selectedIds = baseSelected + rangeIds
+                                            }
+                                        }
+                                    }
+                                    if (!hasDragged && wasAlreadySelected) {
+                                        curOpenMassActions()
+                                    }
                                 }
                             }
-                            .padding(horizontal = 6.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = iconForEntry(entry),
-                            contentDescription = entry.name,
-                            tint = if (entry.isDirectory) Color(0xFFFBBF24) else t.accent,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                entry.name,
-                                color = t.palette.text,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 11.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                metaLine(entry),
-                                color = t.palette.muted,
-                                fontSize = 9.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (!entry.isDirectory) {
+                        },
+                    contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    itemsIndexed(
+                        items = paged,
+                        key = { _, it -> it.id },
+                    ) { _, entry ->
+                        val isSelected = entry.id in pane.selectedIds
+                        val isHl = pane.highlightKey == entry.id
+                        val selectionMode = pane.selectedIds.isNotEmpty()
+                        val rowShape = RoundedCornerShape(10.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .blinkHighlight(
+                                    active = isHl,
+                                    config = highlightConfig,
+                                    shape = rowShape,
+                                    durationMs = 5_000L,
+                                    key = "${entry.id}:${pane.highlightNonce}",
+                                )
+                                .clip(rowShape)
+                                .background(
+                                    when {
+                                        isSelected -> t.accent.copy(alpha = 0.20f)
+                                        else -> Color.Transparent
+                                    },
+                                )
+                                .clickable {
+                                    onActivate()
+                                    if (selectionMode) {
+                                        pane.selectedIds = if (isSelected) pane.selectedIds - entry.id else pane.selectedIds + entry.id
+                                    } else if (entry.isDirectory) {
+                                        onNavigate(entry.fullPath)
+                                    } else {
+                                        pane.selectedIds = pane.selectedIds + entry.id
+                                    }
+                                }
+                                .padding(horizontal = 6.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             Icon(
-                                imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-                                contentDescription = "Pilih",
-                                tint = if (isSelected) t.accent else t.palette.muted.copy(alpha = 0.55f),
-                                modifier = Modifier.size(16.dp),
+                                imageVector = iconForEntry(entry),
+                                contentDescription = entry.name,
+                                tint = if (entry.isDirectory) Color(0xFFFBBF24) else t.accent,
+                                modifier = Modifier.size(18.dp),
                             )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    entry.name,
+                                    color = t.palette.text,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    metaLine(entry),
+                                    color = t.palette.muted,
+                                    fontSize = 9.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (!entry.isDirectory || selectionMode) {
+                                Icon(
+                                    imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                                    contentDescription = "Pilih ${entry.name}",
+                                    tint = if (isSelected) t.accent else t.palette.muted.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -886,16 +1200,18 @@ private fun ActionDockButton(
     icon: ImageVector,
     label: String,
     enabled: Boolean,
+    tag: String = "",
     onClick: () -> Unit,
 ) {
     val t = Nx.tokens
     val tint = if (enabled) t.palette.text else t.palette.muted.copy(alpha = 0.35f)
     Column(
         modifier = Modifier
-            .heightIn(min = 48.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .then(if (tag.isNotEmpty()) Modifier.testTag(tag) else Modifier),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

@@ -123,8 +123,11 @@ fun LocalStorageScreen(
     LaunchedEffect(hasAccess) {
         if (hasAccess) {
             loading = true
-            files = LocalFilesRepository.loadFiles(ctx)
-            loading = false
+            try {
+                files = LocalFilesRepository.loadFiles(ctx)
+            } finally {
+                loading = false
+            }
         }
     }
 

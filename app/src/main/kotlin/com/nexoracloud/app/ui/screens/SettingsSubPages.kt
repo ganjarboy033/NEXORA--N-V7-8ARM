@@ -279,6 +279,9 @@ fun GallerySettingsScreen(
     var showFolderCounts by remember {
         mutableStateOf(settings.featureEnabled(FeatureSwitches.SHOW_FOLDER_MEDIA_COUNTS))
     }
+    var liveMediaDetect by remember {
+        mutableStateOf(settings.featureEnabled(FeatureSwitches.LIVE_NEW_MEDIA_DETECTION))
+    }
     var showSelCfg by remember { mutableStateOf(false) }
 
     SettingsSubPageScaffold(
@@ -333,6 +336,16 @@ fun GallerySettingsScreen(
                     showFolderCounts = it
                     settings.setFeatureEnabled(FeatureSwitches.SHOW_FOLDER_MEDIA_COUNTS, it)
                 }
+                HorizontalDivider(color = t.palette.muted.copy(alpha = 0.12f))
+                CategorySwitchRow(
+                    "Deteksi media baru otomatis",
+                    "Langsung tampilkan foto, video & file baru ke galeri beserta notifikasi saat app dibuka",
+                    liveMediaDetect,
+                    "flag_live_new_media_detection",
+                ) {
+                    liveMediaDetect = it
+                    settings.setFeatureEnabled(FeatureSwitches.LIVE_NEW_MEDIA_DETECTION, it)
+                }
             }
         }
 
@@ -365,6 +378,7 @@ fun GallerySettingsScreen(
             label = "Reset Kontrol & Tampilan Galeri",
             onAfterReset = {
                 showFolderCounts = settings.featureEnabled(FeatureSwitches.SHOW_FOLDER_MEDIA_COUNTS)
+                liveMediaDetect = settings.featureEnabled(FeatureSwitches.LIVE_NEW_MEDIA_DETECTION)
             },
         )
     }
@@ -650,27 +664,47 @@ fun DeveloperOptionsScreen(
     var floatingDebug by remember { mutableStateOf(settings.featureEnabled(FeatureSwitches.FLOATING_DEBUG_BUTTON)) }
     var ramMonitor by remember { mutableStateOf(settings.featureEnabled(FeatureSwitches.DEBUG_RAM_MONITOR_ENABLED)) }
     var smartAi by remember { mutableStateOf(settings.featureEnabled(FeatureSwitches.SMART_GALLERY_AI_INDEXING)) }
+    var activityLogOn by remember { mutableStateOf(settings.featureEnabled(FeatureSwitches.ACTIVITY_LOG_ENABLED)) }
+    var healthDiagOn by remember { mutableStateOf(settings.featureEnabled(FeatureSwitches.HEALTH_DIAGNOSTICS_ENABLED)) }
 
     SettingsSubPageScaffold(
         title = "Opsi Developer & ML Kit",
-        subtitle = "HUD memori, debug melayang & pekerja indeks lokal",
+        subtitle = "Pisahkan sakelar mesin latar (hemat RAM & baterai) dari widget melayang",
         onBack = onBack,
     ) {
         GlassSurface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                CategorySwitchRow("Mini HUD RAM / JVM Melayang", "Tampilkan kapsul pemakaian RAM real-time di sudut atas layar", ramHud, "settings_switch_ram_hud") {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Visibilitas Widget Melayang (UI)", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
+                CategorySwitchRow("Widget RAM Melayang (Draggable)", "Tampilkan/sembunyikan kapsul RAM yang bisa digeser bebas", ramHud, "settings_switch_ram_hud") {
                     ramHud = it
                     settings.setFeatureEnabled(FeatureSwitches.DEBUG_RAM_HUD, it)
                 }
                 HorizontalDivider(color = t.palette.muted.copy(alpha = 0.12f))
-                CategorySwitchRow("Tombol Debug Melayang", "Akses cepat Debug Center yang bisa digeser", floatingDebug, "settings_switch_floating_debug") {
+                CategorySwitchRow("Tombol Debug Melayang", "Tampilkan/sembunyikan pintasan Debug Center yang bisa digeser", floatingDebug, "settings_switch_floating_debug") {
                     floatingDebug = it
                     settings.setFeatureEnabled(FeatureSwitches.FLOATING_DEBUG_BUTTON, it)
                 }
-                HorizontalDivider(color = t.palette.muted.copy(alpha = 0.12f))
-                CategorySwitchRow("Pantau RAM Real-Time di Debug", "Matikan untuk menghentikan loop pemantauan memori", ramMonitor, "cat_dev_ram_mon") {
+            }
+        }
+
+        GlassSurface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Mesin & Pencatatan Latar (Hemat RAM & Baterai)", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
+                CategorySwitchRow("Pantau RAM Real-Time", "Matikan untuk menghentikan loop pemantauan RAM secara penuh", ramMonitor, "cat_dev_ram_mon") {
                     ramMonitor = it
                     settings.setFeatureEnabled(FeatureSwitches.DEBUG_RAM_MONITOR_ENABLED, it)
+                }
+                HorizontalDivider(color = t.palette.muted.copy(alpha = 0.12f))
+                CategorySwitchRow("Pencatatan Log Aktivitas", "Matikan untuk menghentikan perekaman riwayat aktivitas di latar", activityLogOn, "cat_dev_activity_log") {
+                    activityLogOn = it
+                    settings.setFeatureEnabled(FeatureSwitches.ACTIVITY_LOG_ENABLED, it)
+                }
+                HorizontalDivider(color = t.palette.muted.copy(alpha = 0.12f))
+                CategorySwitchRow("Log Error & Diagnostik Otomatis", "Matikan untuk menghentikan perekaman error & diagnostik di latar", healthDiagOn, "cat_dev_health_diag") {
+                    healthDiagOn = it
+                    settings.setFeatureEnabled(FeatureSwitches.HEALTH_DIAGNOSTICS_ENABLED, it)
                 }
                 HorizontalDivider(color = t.palette.muted.copy(alpha = 0.12f))
                 CategorySwitchRow("Indeks Pintar AI Lokal (ML Kit)", "Matikan untuk menghentikan pekerja indeks di latar", smartAi, "cat_dev_smart_ai") {
@@ -684,16 +718,20 @@ fun DeveloperOptionsScreen(
         ResetActionButton(
             label = "Reset Opsi Developer & ML Kit",
             tag = "settings_reset_cat_developer",
-            message = "Sakelar HUD RAM, tombol debug melayang, pantau RAM, dan indeks lokal ML Kit dikembalikan ke bawaan.",
+            message = "Sakelar widget melayang, pantau RAM, log aktivitas, log diagnostik, dan indeks lokal ML Kit dikembalikan ke bawaan.",
         ) {
             settings.setFeatureEnabled(FeatureSwitches.DEBUG_RAM_HUD, false)
             settings.setFeatureEnabled(FeatureSwitches.FLOATING_DEBUG_BUTTON, false)
             settings.setFeatureEnabled(FeatureSwitches.DEBUG_RAM_MONITOR_ENABLED, true)
+            settings.setFeatureEnabled(FeatureSwitches.ACTIVITY_LOG_ENABLED, true)
+            settings.setFeatureEnabled(FeatureSwitches.HEALTH_DIAGNOSTICS_ENABLED, true)
             settings.setFeatureEnabled(FeatureSwitches.SMART_GALLERY_AI_INDEXING, true)
             SmartGalleryIndexer.schedule(ctx, settings)
             ramHud = false
             floatingDebug = false
             ramMonitor = true
+            activityLogOn = true
+            healthDiagOn = true
             smartAi = true
         }
         Spacer(Modifier.height(4.dp))

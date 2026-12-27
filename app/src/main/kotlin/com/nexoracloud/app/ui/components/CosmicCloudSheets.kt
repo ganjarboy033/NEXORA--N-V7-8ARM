@@ -920,11 +920,14 @@ fun TelegramChannelChecklistSheet(
 
     LaunchedEffect(Unit) {
         loading = true
-        val loaded = runCatching { Graph.td.getChats(150, writableOnly = false) }.getOrDefault(emptyList())
-        chats = loaded.distinctBy {
-            TelegramFolderFilter.canonicalChatId(it.chatId, selfId)
+        try {
+            val loaded = runCatching { Graph.td.getChats(150, writableOnly = false) }.getOrDefault(emptyList())
+            chats = loaded.distinctBy {
+                TelegramFolderFilter.canonicalChatId(it.chatId, selfId)
+            }
+        } finally {
+            loading = false
         }
-        loading = false
     }
 
     LaunchedEffect(structuresCache.byChat) {

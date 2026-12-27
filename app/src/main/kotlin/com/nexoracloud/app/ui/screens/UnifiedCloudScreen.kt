@@ -138,8 +138,9 @@ fun UnifiedCloudScreen(
         safeEntries.size,
     ) {
         loading = true
-        val recentPool = ArrayList<UnifiedRecentItem>()
-        val list = coroutineScope {
+        try {
+            val recentPool = ArrayList<UnifiedRecentItem>()
+            val list = coroutineScope {
             val tgJob = async {
                 if (!auth.ready) {
                     ProviderSummary("tg", "Telegram Cloud", false, "Belum login", 0, 0L, Icons.AutoMirrored.Rounded.Send, Color(0xFF60A5FA), StorageDestination.Telegram)
@@ -290,20 +291,22 @@ fun UnifiedCloudScreen(
                 )
             }
 
-            listOf(
-                tgJob.await(),
-                driveJob.await(),
-                ghJob.await(),
-                webdavJob.await(),
-                ftpJob.await(),
-                s3Job.await(),
-                dropboxJob.await(),
-                localJob.await(),
-            )
+                listOf(
+                    tgJob.await(),
+                    driveJob.await(),
+                    ghJob.await(),
+                    webdavJob.await(),
+                    ftpJob.await(),
+                    s3Job.await(),
+                    dropboxJob.await(),
+                    localJob.await(),
+                )
+            }
+            providers = list
+            recents = recentPool.sortedByDescending { it.dateMs }.take(24)
+        } finally {
+            loading = false
         }
-        providers = list
-        recents = recentPool.sortedByDescending { it.dateMs }.take(24)
-        loading = false
     }
 
     val connectedCount = providers.count { it.connected }

@@ -9,7 +9,11 @@ import com.nexoracloud.app.data.MediaItem
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.index.NexoraIndexDb
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -147,6 +151,29 @@ object CrossCloudSyncEngine {
                 CloudGalleryStore.load(src, settings, force = false)
             }
         }
+    }
+
+    suspend fun triggerMissingCloudLoadsAwait(settings: SettingsStore, force: Boolean = false) = coroutineScope {
+        val sources = ArrayList<GallerySource>()
+        if (Graph.td.auth.value.ready) sources += GallerySource.TELEGRAM
+        val checks = listOf(
+            SettingsStore.PROVIDER_GDRIVE to GallerySource.GOOGLE_DRIVE,
+            SettingsStore.PROVIDER_GITHUB to GallerySource.GITHUB,
+            SettingsStore.PROVIDER_WEBDAV to GallerySource.WEBDAV,
+            SettingsStore.PROVIDER_FTP to GallerySource.FTP_SFTP,
+            SettingsStore.PROVIDER_S3 to GallerySource.S3,
+            SettingsStore.PROVIDER_DROPBOX to GallerySource.DROPBOX,
+        )
+        checks.forEach { (prov, src) ->
+            if (settings.isProviderConnected(prov)) sources += src
+        }
+        sources.map { src ->
+            async(Dispatchers.IO) {
+                withTimeoutOrNull(8_000L) {
+                    CloudGalleryStore.loadAndAwait(src, settings, force = force)
+                }
+            }
+        }.awaitAll()
     }
 
     suspend fun scanAll(

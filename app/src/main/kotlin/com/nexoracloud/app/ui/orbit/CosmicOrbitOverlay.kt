@@ -542,39 +542,69 @@ fun CosmicOrbitOverlay(
         }
 
         if (onOpenDualPane != null) {
-            Row(
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 56.dp)
-                    .clip(CircleShape)
-                    .background(theme.nodeBackground.copy(alpha = 0.88f))
-                    .border(1.dp, if (dualPaneMode) Color(0xFF38BDF8) else theme.nodeBorder, CircleShape)
-                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                    .statusBarsPadding()
+                    .padding(top = 12.dp)
                     .testTag("orbit_dual_pane_toggle"),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
-                    Modifier
+                Row(
+                    modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (!dualPaneMode) theme.secondaryGlow.copy(alpha = 0.45f) else Color.Transparent)
-                        .pointerInput(Unit) { detectTapGestures { dualPaneMode = false } }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .background(theme.nodeBackground.copy(alpha = 0.92f))
+                        .border(1.2.dp, if (dualPaneMode) Color(0xFF38BDF8) else theme.nodeBorder, CircleShape)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Galeri", color = theme.textColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(if (!dualPaneMode) theme.secondaryGlow.copy(alpha = 0.45f) else Color.Transparent)
+                            .pointerInput(Unit) { detectTapGestures { dualPaneMode = false } }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text("Galeri", color = theme.textColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(if (dualPaneMode) Color(0xFF38BDF8).copy(alpha = 0.34f) else Color.Transparent)
+                            .pointerInput(Unit) { detectTapGestures { dualPaneMode = true } }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            "MT Manager (Dual-Pane)",
+                            color = if (dualPaneMode) Color(0xFF7DD3FC) else theme.textColor.copy(alpha = 0.88f),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                        )
+                    }
                 }
+
                 Box(
-                    Modifier
+                    modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (dualPaneMode) Color(0xFF38BDF8).copy(alpha = 0.32f) else Color.Transparent)
-                        .pointerInput(Unit) { detectTapGestures { dualPaneMode = true } }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .background(Color(0xFF0EA5E9).copy(alpha = 0.92f))
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                        .pointerInput(Unit) {
+                            detectTapGestures {
+                                controller.close(config)
+                                dualPaneMode = false
+                                onOpenDualPane(StorageDestination.Telegram)
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("orbit_open_mt_manager_now"),
                 ) {
                     Text(
-                        "Dual-Pane FM",
-                        color = if (dualPaneMode) Color(0xFF7DD3FC) else theme.textColor.copy(alpha = 0.82f),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
+                        if (dualPaneMode) "Ketuk Node atau Buka Lokal ↔ Telegram" else "Buka MT Manager Sekarang",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 11.5.sp,
                     )
                 }
             }

@@ -18,7 +18,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class MediaItem(
@@ -34,6 +39,37 @@ data class MediaItem(
     val width: Int = 0,
     val height: Int = 0,
 )
+
+data class NewMediaDetectedEvent(
+    val eventId: Long = System.nanoTime(),
+    val newMedia: List<MediaItem> = emptyList(),
+    val newOtherFiles: List<LocalDeviceFile> = emptyList(),
+) {
+    val photoCount: Int get() = newMedia.count { !it.isVideo }
+    val videoCount: Int get() = newMedia.count { it.isVideo }
+    val fileCount: Int get() = newOtherFiles.size
+    val totalCount: Int get() = newMedia.size + newOtherFiles.size
+
+    fun formatTitle(): String = when {
+        photoCount > 0 && videoCount == 0 && fileCount == 0 -> "$photoCount foto baru ditemukan"
+        videoCount > 0 && photoCount == 0 && fileCount == 0 -> "$videoCount video baru ditemukan"
+        fileCount > 0 && photoCount == 0 && videoCount == 0 -> "$fileCount file baru ditemukan"
+        photoCount > 0 && videoCount > 0 && fileCount == 0 ->
+            "${photoCount + videoCount} media baru ditemukan ($photoCount foto, $videoCount video)"
+        else -> "$totalCount media & file baru ditemukan"
+    }
+
+    fun formatMessage(): String {
+        val names = (newMedia.map { it.name } + newOtherFiles.map { it.name }).take(2)
+        val preview = names.joinToString(", ")
+        return when {
+            newMedia.isNotEmpty() && preview.isNotBlank() -> "$preview • Langsung masuk ke Foto & Galeri"
+            newMedia.isNotEmpty() -> "Langsung ditambahkan ke Foto & Galeri"
+            preview.isNotBlank() -> "$preview • Ketuk Lihat untuk membuka"
+            else -> "Berkas baru terdeteksi di penyimpanan perangkat"
+        }
+    }
+}
 
 fun mediaPermissions(): Array<String> = when {
     Build.VERSION.SDK_INT >= 34 -> arrayOf(
@@ -71,7 +107,11 @@ object MediaRepository {
             MediaStore.MediaColumns.WIDTH,
             MediaStore.MediaColumns.HEIGHT,
         )
-        val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?, ?)"
+        val selection = if (Build.VERSION.SDK_INT >= 29) {
+            "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?, ?) AND ${MediaStore.Files.FileColumns.SIZE} > 0 AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+        } else {
+            "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?, ?) AND ${MediaStore.Files.FileColumns.SIZE} > 0"
+        }
         val args = arrayOf(
             MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
             MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString(),
@@ -119,25 +159,111 @@ object MediaRepository {
 class NexoraViewModel(app: Application) : AndroidViewModel(app) {
     var media by mutableStateOf<List<MediaItem>>(emptyList()); private set
     var loading by mutableStateOf(false); private set
+    var newlyDetectedHighlightIds by mutableStateOf<Set<Long>>(emptySet()); private set
+    var newlyDetectedHighlightNonce by mutableStateOf(0); private set
+
+    private val scanMutex = Mutex()
+    private var hasBaseline = false
+    private var knownMediaIds: Set<Long> = emptySet()
+    private var knownOtherFileIds: Set<Long> = emptySet()
+
+    private val _newMediaEvents = MutableSharedFlow<NewMediaDetectedEvent>(extraBufferCapacity = 8)
+    val newMediaEvents: SharedFlow<NewMediaDetectedEvent> = _newMediaEvents.asSharedFlow()
+
+    fun highlightNewMediaIds(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        newlyDetectedHighlightIds = ids
+        newlyDetectedHighlightNonce++
+    }
 
     fun refresh() {
         viewModelScope.launch {
-            loading = true
-            val loaded = MediaRepository.load(getApplication())
-            media = loaded
-            loading = false
-            withContext(Dispatchers.IO) {
-                val magicMap = loaded.mapNotNull { m ->
-                    MagicBytesInspector.getCachedLocal(m.id, m.size)?.let { m.id to it }
-                }.toMap()
-                runCatching { com.nexoracloud.app.Graph.indexDb.upsertLocalItems(loaded, magicMap) }
+            scanMutex.withLock {
+                loading = true
+                try {
+                    val ctx = getApplication<Application>()
+                    val loaded = MediaRepository.load(ctx)
+                    val otherFiles = loadNonMediaFiles(ctx)
+                    media = loaded
+                    knownMediaIds = loaded.mapTo(HashSet(loaded.size)) { it.id }
+                    knownOtherFileIds = otherFiles.mapTo(HashSet(otherFiles.size)) { it.id }
+                    hasBaseline = true
+                    loading = false
+                    withContext(Dispatchers.IO) {
+                        val magicMap = loaded.mapNotNull { m ->
+                            MagicBytesInspector.getCachedLocal(m.id, m.size)?.let { m.id to it }
+                        }.toMap()
+                        runCatching { com.nexoracloud.app.Graph.indexDb.upsertLocalItems(loaded, magicMap) }
+                    }
+                } finally {
+                    loading = false
+                }
             }
         }
     }
 
+    /**
+     * Memindai perubahan MediaStore secara senyap (tanpa spinner loading) ketika aplikasi sedang dibuka.
+     * Jika ditemukan foto/video/berkas baru setelah baseline awal terbentuk, daftar galeri langsung
+     * diperbarui dan event notifikasi dipancarkan.
+     */
+    fun detectNewMediaSilently(notifyIfDetected: Boolean = true) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            if (!hasMediaAccess(ctx)) return@launch
+            scanMutex.withLock {
+                val loaded = MediaRepository.load(ctx)
+                val otherFiles = loadNonMediaFiles(ctx)
+                if (!hasBaseline) {
+                    media = loaded
+                    knownMediaIds = loaded.mapTo(HashSet(loaded.size)) { it.id }
+                    knownOtherFileIds = otherFiles.mapTo(HashSet(otherFiles.size)) { it.id }
+                    hasBaseline = true
+                    return@withLock
+                }
+
+                val hidden = runCatching { com.nexoracloud.app.Graph.safeRegistry.hiddenLocalIds() }.getOrDefault(emptySet())
+                val newMedia = loaded.filter { it.id !in knownMediaIds && it.id !in hidden }
+                val newOtherFiles = otherFiles.filter { it.id !in knownOtherFileIds && it.id !in hidden }
+
+                knownMediaIds = loaded.mapTo(HashSet(loaded.size)) { it.id }
+                knownOtherFileIds = otherFiles.mapTo(HashSet(otherFiles.size)) { it.id }
+
+                if (loaded != media) {
+                    media = loaded
+                    if (newMedia.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            val magicMap = newMedia.mapNotNull { m ->
+                                MagicBytesInspector.getCachedLocal(m.id, m.size)?.let { m.id to it }
+                            }.toMap()
+                            runCatching { com.nexoracloud.app.Graph.indexDb.upsertLocalItems(newMedia, magicMap) }
+                        }
+                    }
+                }
+
+                if (notifyIfDetected && (newMedia.isNotEmpty() || newOtherFiles.isNotEmpty())) {
+                    _newMediaEvents.tryEmit(
+                        NewMediaDetectedEvent(
+                            newMedia = newMedia,
+                            newOtherFiles = newOtherFiles,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun loadNonMediaFiles(ctx: Context): List<LocalDeviceFile> =
+        runCatching {
+            LocalFilesRepository.loadNonMediaFiles(ctx)
+        }.getOrDefault(emptyList())
+
     fun removeLocalIds(ids: Set<Long>) {
         if (ids.isEmpty()) return
         media = media.filterNot { it.id in ids }
+        knownMediaIds = knownMediaIds - ids
+        knownOtherFileIds = knownOtherFileIds - ids
+        newlyDetectedHighlightIds = newlyDetectedHighlightIds - ids
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 com.nexoracloud.app.Graph.indexDb.removeItems(

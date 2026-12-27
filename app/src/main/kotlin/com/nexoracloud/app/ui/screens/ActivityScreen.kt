@@ -18,19 +18,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexoracloud.app.Graph
+import com.nexoracloud.app.data.FeatureSwitches
+import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.ui.components.EmptyState
 import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.PrimaryButton
@@ -40,9 +47,10 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-fun ActivityScreen(padding: PaddingValues, onBack: () -> Unit) {
+fun ActivityScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -> Unit) {
     val t = Nx.tokens
     val entries by Graph.log.entries.collectAsState()
+    var loggingEnabled by remember { mutableStateOf(settings.featureEnabled(FeatureSwitches.ACTIVITY_LOG_ENABLED)) }
     val listState = rememberLazyListState()
     Column(Modifier.fillMaxSize().navigationBarsPadding()) {
         PinnedScreenHeader(
@@ -50,8 +58,50 @@ fun ActivityScreen(padding: PaddingValues, onBack: () -> Unit) {
             onBack,
             scrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 6,
         )
+        GlassSurface(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            shape = RoundedCornerShape(18.dp),
+            strong = true,
+        ) {
+            Row(
+                Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Catat Log Aktivitas",
+                        color = t.palette.text,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                    )
+                    Text(
+                        if (loggingEnabled) "Aktif: menyimpan unggah, unduh & hapus."
+                        else "Nonaktif: perekaman latar dihentikan sepenuhnya.",
+                        color = if (loggingEnabled) t.palette.muted else Color(0xFFF59E0B),
+                        fontSize = 11.5.sp,
+                    )
+                }
+                Switch(
+                    checked = loggingEnabled,
+                    onCheckedChange = {
+                        loggingEnabled = it
+                        settings.setFeatureEnabled(FeatureSwitches.ACTIVITY_LOG_ENABLED, it)
+                    },
+                    modifier = Modifier.testTag("activity_log_toggle"),
+                )
+            }
+        }
         if (entries.isEmpty()) {
-            EmptyState(Icons.Rounded.History, "Belum ada aktivitas", "Unggah, unduh, backup, dan penghapusan akan tercatat di sini.", modifier = Modifier.weight(1f))
+            EmptyState(
+                Icons.Rounded.History,
+                "Belum ada aktivitas",
+                if (loggingEnabled) "Unggah, unduh, backup, dan penghapusan akan tercatat di sini."
+                else "Pencatatan log sedang dimatikan. Aktifkan sakelar di atas bila diperlukan.",
+                modifier = Modifier.weight(1f),
+            )
         } else {
             LazyColumn(
                 state = listState,

@@ -60,6 +60,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.nexoracloud.app.Graph
 import com.nexoracloud.app.data.FeatureSwitches
 import com.nexoracloud.app.data.SettingsStore
@@ -110,12 +113,15 @@ fun DebugScreen(
     var ghVerifyText by remember { mutableStateOf<String?>(null) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(ramMonitorEnabled) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(ramMonitorEnabled, lifecycleOwner) {
         if (ramMonitorEnabled) {
-            while (true) {
-                ramSnapshot = RamMonitor.capture(ctx)
-                nowMs = System.currentTimeMillis()
-                delay(1000L)
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    ramSnapshot = RamMonitor.capture(ctx)
+                    nowMs = System.currentTimeMillis()
+                    delay(1000L)
+                }
             }
         }
     }
@@ -216,54 +222,71 @@ fun DebugScreen(
                             Text("Monitor Memori RAM Real-Time", color = t.palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 15.5.sp)
                             Text("Pantau RAM perangkat, App PSS, Native Heap & JVM Heap per detik", color = t.palette.muted, fontSize = 11.5.sp)
                         }
+                        androidx.compose.material3.Switch(
+                            checked = ramMonitorEnabled,
+                            onCheckedChange = {
+                                ramMonitorEnabled = it
+                                settings.setFeatureEnabled(FeatureSwitches.DEBUG_RAM_MONITOR_ENABLED, it)
+                            },
+                        )
                     }
 
-                    if (ramMonitorEnabled) {
-                        val ramColor = when {
-                            ramSnapshot.lowMemory || ramSnapshot.systemUsedFraction > 0.88f -> Color(0xFFEF4444)
-                            ramSnapshot.systemUsedFraction > 0.72f -> Color(0xFFF59E0B)
-                            else -> Color(0xFF10B981)
-                        }
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(t.palette.surface.copy(alpha = 0.55f))
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "RAM Perangkat: ${humanSize(ramSnapshot.systemUsedBytes)} / ${humanSize(ramSnapshot.systemTotalBytes)}",
-                                    color = t.palette.text,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.5.sp,
-                                )
-                                Text(
-                                    if (ramSnapshot.lowMemory) "LOW MEM" else "${(ramSnapshot.systemUsedFraction * 100).toInt()}%",
-                                    color = ramColor,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 12.sp,
-                                )
-                            }
-                            LinearProgressIndicator(
-                                progress = { ramSnapshot.systemUsedFraction },
-                                modifier = Modifier.fillMaxWidth(),
-                                color = ramColor,
-                                trackColor = ramColor.copy(alpha = 0.18f),
+                    val ramColor = when {
+                        ramSnapshot.lowMemory || ramSnapshot.systemUsedFraction > 0.88f -> Color(0xFFEF4444)
+                        ramSnapshot.systemUsedFraction > 0.72f -> Color(0xFFF59E0B)
+                        else -> Color(0xFF10B981)
+                    }
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(t.palette.surface.copy(alpha = 0.55f))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "RAM Perangkat: ${humanSize(ramSnapshot.systemUsedBytes)} / ${humanSize(ramSnapshot.systemTotalBytes)}",
+                                color = t.palette.text,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp,
                             )
                             Text(
-                                "• Total App PSS: ${humanSize(ramSnapshot.appPssBytes)} (Private Dirty ${ramSnapshot.privateDirtyKb / 1024} MB)\n" +
-                                    "• Native Heap (TDLib & Video): ${humanSize(ramSnapshot.nativeHeapAllocatedBytes)} / ${humanSize(ramSnapshot.nativeHeapSizeBytes)}\n" +
-                                    "• JVM Heap: ${humanSize(ramSnapshot.jvmUsedBytes)} / ${humanSize(ramSnapshot.jvmMaxBytes)} (${(ramSnapshot.jvmUsedFraction * 100).toInt()}%)\n" +
-                                    "• Graphics Buffer: ${humanSize(ramSnapshot.graphicsBytes)} • Tersedia: ${humanSize(ramSnapshot.systemAvailBytes)}",
-                                color = t.palette.muted,
-                                fontSize = 11.5.sp,
-                                fontFamily = FontFamily.Monospace,
-                                lineHeight = 17.sp,
+                                if (ramSnapshot.lowMemory) "LOW MEM" else "${(ramSnapshot.systemUsedFraction * 100).toInt()}%",
+                                color = ramColor,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.sp,
                             )
                         }
+                        LinearProgressIndicator(
+                            progress = { ramSnapshot.systemUsedFraction },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = ramColor,
+                            trackColor = ramColor.copy(alpha = 0.18f),
+                        )
+                        Text(
+                            "• Total App PSS: ${humanSize(ramSnapshot.appPssBytes)} (Private Dirty ${ramSnapshot.privateDirtyKb / 1024} MB)\n" +
+                                "• Native Heap (TDLib & Video): ${humanSize(ramSnapshot.nativeHeapAllocatedBytes)} / ${humanSize(ramSnapshot.nativeHeapSizeBytes)}\n" +
+                                "• JVM Heap: ${humanSize(ramSnapshot.jvmUsedBytes)} / ${humanSize(ramSnapshot.jvmMaxBytes)} (${(ramSnapshot.jvmUsedFraction * 100).toInt()}%)\n" +
+                                "• Graphics Buffer: ${humanSize(ramSnapshot.graphicsBytes)} • Tersedia: ${humanSize(ramSnapshot.systemAvailBytes)}",
+                            color = t.palette.muted,
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 17.sp,
+                        )
+                    }
 
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!ramMonitorEnabled) {
+                            PrimaryButton(
+                                text = "Scan RAM Manual",
+                                onClick = {
+                                    ramSnapshot = RamMonitor.capture(ctx)
+                                    nowMs = System.currentTimeMillis()
+                                },
+                                modifier = Modifier.weight(1f).testTag("debug_manual_ram_scan_btn"),
+                            )
+                        }
                         PrimaryButton(
                             text = "Trim Cache & Uji GC",
                             onClick = {
@@ -272,17 +295,12 @@ fun DebugScreen(
                             },
                             tonal = true,
                             icon = Icons.Rounded.CleaningServices,
-                            modifier = Modifier.testTag("debug_trim_gc_btn"),
-                        )
-                    } else {
-                        Text(
-                            "Pemantau RAM real-time sedang dimatikan. Aktifkan di Pengaturan → Opsi Developer & ML Kit.",
-                            color = t.palette.muted,
-                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f).testTag("debug_trim_gc_btn"),
                         )
                     }
                     Text(
-                        "Atur HUD RAM, tombol debug melayang & pantau RAM real-time di Pengaturan → Opsi Developer & ML Kit.",
+                        if (ramMonitorEnabled) "Pemantau real-time aktif (otomatis jeda saat aplikasi di latar)."
+                        else "Polling otomatis dimatikan agar hemat RAM & baterai. Gunakan 'Scan RAM Manual' kapan saja.",
                         color = t.palette.muted,
                         fontSize = 11.5.sp,
                     )

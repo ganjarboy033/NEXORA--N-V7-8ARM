@@ -61,11 +61,16 @@ object LocalFilesRepository {
             MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
             relCol,
         )
+        val selection = if (Build.VERSION.SDK_INT >= 29) {
+            "${MediaStore.Files.FileColumns.SIZE} > 0 AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+        } else {
+            "${MediaStore.Files.FileColumns.SIZE} > 0"
+        }
         runCatching {
             ctx.contentResolver.query(
                 MediaStore.Files.getContentUri("external"),
                 projection,
-                "${MediaStore.Files.FileColumns.SIZE} > 0",
+                selection,
                 null,
                 "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC",
             )?.use { c ->
@@ -120,5 +125,74 @@ object LocalFilesRepository {
             "document" in path || mime.startsWith("text/") || mime == "application/pdf" -> "Documents"
             else -> "Documents"
         }
+    }
+
+    /** Memuat berkas non-foto/video (PDF, ZIP, APK, audio, dokumen) secara terpisah agar tidak tergeser kuota foto. */
+    suspend fun loadNonMediaFiles(ctx: Context, limit: Int = 400): List<LocalDeviceFile> = withContext(Dispatchers.IO) {
+        val out = ArrayList<LocalDeviceFile>()
+        val relCol = if (Build.VERSION.SDK_INT >= 29) MediaStore.Files.FileColumns.RELATIVE_PATH else MediaStore.Images.Media.BUCKET_DISPLAY_NAME
+        val projection = arrayOf(
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DISPLAY_NAME,
+            MediaStore.Files.FileColumns.MIME_TYPE,
+            MediaStore.Files.FileColumns.SIZE,
+            MediaStore.Files.FileColumns.DATE_MODIFIED,
+            MediaStore.Files.FileColumns.MEDIA_TYPE,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+            relCol,
+        )
+        val selection = if (Build.VERSION.SDK_INT >= 29) {
+            "${MediaStore.Files.FileColumns.MEDIA_TYPE} NOT IN (?, ?) AND ${MediaStore.Files.FileColumns.SIZE} > 0 AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+        } else {
+            "${MediaStore.Files.FileColumns.MEDIA_TYPE} NOT IN (?, ?) AND ${MediaStore.Files.FileColumns.SIZE} > 0"
+        }
+        val args = arrayOf(
+            MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+            MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString(),
+        )
+        runCatching {
+            ctx.contentResolver.query(
+                MediaStore.Files.getContentUri("external"),
+                projection,
+                selection,
+                args,
+                "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC",
+            )?.use { c ->
+                val iId = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                val iName = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                val iMime = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
+                val iSize = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
+                val iDate = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_MODIFIED)
+                val iType = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
+                val iBucket = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                val iRel = c.getColumnIndex(relCol)
+                while (c.moveToNext() && out.size < limit) {
+                    val id = c.getLong(iId)
+                    val name = c.getString(iName) ?: "file_$id"
+                    val mime = c.getString(iMime)?.takeIf { it.isNotBlank() } ?: mimeFromName(name)
+                    if (mime.startsWith("image/") || mime.startsWith("video/")) continue
+                    val type = c.getInt(iType)
+                    val base = when (type) {
+                        MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                        else -> MediaStore.Files.getContentUri("external")
+                    }
+                    val bucket = c.getString(iBucket).orEmpty()
+                    val rel = if (iRel >= 0) c.getString(iRel).orEmpty() else bucket
+                    val cat = classify(rel, bucket, mime)
+                    out += LocalDeviceFile(
+                        id = id,
+                        uri = ContentUris.withAppendedId(base, id),
+                        name = name,
+                        mime = mime,
+                        sizeBytes = c.getLong(iSize),
+                        dateMs = c.getLong(iDate) * 1000L,
+                        bucket = bucket.ifEmpty { cat },
+                        relativePath = rel,
+                        category = cat,
+                    )
+                }
+            }
+        }
+        out
     }
 }

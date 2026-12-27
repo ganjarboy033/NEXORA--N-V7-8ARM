@@ -120,6 +120,7 @@ object DebugLogger {
 
     @Synchronized
     fun log(category: DebugCategory, level: String, message: String, detail: String = "") {
+        if (!com.nexoracloud.app.data.FeatureSwitches.healthDiagnosticsEnabled) return
         val entry = DebugLogEntry(
             ts = System.currentTimeMillis(),
             category = category,

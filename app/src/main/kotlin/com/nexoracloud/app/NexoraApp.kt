@@ -69,6 +69,7 @@ import com.nexoracloud.app.ui.screens.GeneralScreen
 import com.nexoracloud.app.ui.screens.SourcesScreen
 import com.nexoracloud.app.ui.screens.StorageScreen
 import com.nexoracloud.app.ui.screens.TrashScreen
+import com.nexoracloud.app.util.ToastAction
 import com.nexoracloud.app.util.ToastKind
 import com.nexoracloud.app.ui.components.EmptyState
 import com.nexoracloud.app.ui.components.MeshBackground as LockBackdrop
@@ -77,6 +78,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material.icons.rounded.Lock
@@ -385,11 +387,23 @@ fun NexoraApp(settings: SettingsStore) {
     }
     val scope = rememberCoroutineScope()
     var locked by rememberSaveable { mutableStateOf(settings.bool("app_lock")) }
+    val liveMediaDetectionEnabled = settings.featureEnabled(FeatureSwitches.LIVE_NEW_MEDIA_DETECTION)
+    com.nexoracloud.app.data.LiveMediaObserverEffect(
+        ctx = ctx,
+        vm = vm,
+        hasAccess = hasAccess,
+        enabled = liveMediaDetectionEnabled,
+    )
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, hasAccess, liveMediaDetectionEnabled) {
         val obs = LifecycleEventObserver { _, e ->
             when (e) {
-                Lifecycle.Event.ON_RESUME -> ToastEngine.isAppInForeground = true
+                Lifecycle.Event.ON_RESUME -> {
+                    ToastEngine.isAppInForeground = true
+                    if (hasAccess && liveMediaDetectionEnabled) {
+                        vm.detectNewMediaSilently(notifyIfDetected = true)
+                    }
+                }
                 Lifecycle.Event.ON_PAUSE -> ToastEngine.isAppInForeground = false
                 Lifecycle.Event.ON_STOP -> {
                     ToastEngine.isAppInForeground = false
@@ -445,6 +459,60 @@ fun NexoraApp(settings: SettingsStore) {
             dualPaneRightSource = if (req.source == GallerySource.LOCAL) GallerySource.TELEGRAM else req.source
             pendingLocateRequest = req
             route = "dual_pane_fm"
+        }
+    }
+    LaunchedEffect(Unit) {
+        vm.newMediaEvents.collect { event ->
+            val newIds = event.newMedia.map { it.id }.toSet()
+            if (newIds.isNotEmpty()) {
+                vm.highlightNewMediaIds(newIds)
+                if (route.isEmpty() && !unifiedCloudMode && activeSource == GallerySource.LOCAL && tab == Tab.PHOTOS && photosGrid.firstVisibleItemIndex <= 4) {
+                    scope.launch { runCatching { photosGrid.animateScrollToItem(0) } }
+                }
+            }
+            ToastEngine.show(
+                title = event.formatTitle(),
+                message = event.formatMessage(),
+                kind = ToastKind.SUCCESS,
+                durationOverrideMs = 5000L,
+                actions = listOf(
+                    ToastAction(
+                        label = "Lihat",
+                        tag = "toast_action_view_new_media",
+                    ) {
+                        if (newIds.isNotEmpty()) {
+                            viewer = null
+                            cloudViewer = null
+                            route = ""
+                            unifiedCloudMode = false
+                            activeSource = GallerySource.LOCAL
+                            tab = Tab.PHOTOS
+                            vm.highlightNewMediaIds(newIds)
+                            scope.launch { runCatching { photosGrid.animateScrollToItem(0) } }
+                        } else {
+                            val firstFile = event.newOtherFiles.firstOrNull()
+                            if (firstFile != null) {
+                                val rel = firstFile.relativePath.trim('/')
+                                val targetFolder = if (rel.isNotEmpty()) "/storage/emulated/0/$rel" else "/storage/emulated/0/Download"
+                                com.nexoracloud.app.data.FileLocateBus.emit(
+                                    com.nexoracloud.app.data.FileLocateRequest(
+                                        source = GallerySource.LOCAL,
+                                        folderPath = targetFolder,
+                                        fileName = firstFile.name,
+                                        sizeBytes = firstFile.sizeBytes,
+                                        mime = firstFile.mime,
+                                        timestampMs = firstFile.dateMs,
+                                    ),
+                                )
+                            } else {
+                                route = StorageDestination.Local.route
+                            }
+                        }
+                        ToastEngine.dismiss()
+                    },
+                ),
+                ctx = ctx,
+            )
         }
     }
     val flipLockActive = settings.bool("app_lock") &&
@@ -964,7 +1032,7 @@ fun NexoraApp(settings: SettingsStore) {
                 "api_scopes" -> ApiScopesScreen(settings, subPadding, onBack = { route = "settings" })
                 "duplicates" -> DuplicatesScreen(settings, subPadding, onBack = { route = "settings" })
                 "trash" -> TrashScreen(subPadding, onBack = { route = "settings" })
-                "activity" -> ActivityScreen(subPadding, onBack = { route = "settings" })
+                "activity" -> ActivityScreen(settings, subPadding, onBack = { route = "settings" })
                 "storage" -> StorageScreen(
                     settings = settings,
                     padding = subPadding,
@@ -1004,7 +1072,7 @@ fun NexoraApp(settings: SettingsStore) {
                 )
                 "about" -> AboutScreen(settings, subPadding, onBack = { route = "settings" })
                 "debug" -> DebugScreen(settings, subPadding, onBack = { route = "settings" })
-                "health_logs" -> AppHealthLogScreen(onBack = { route = "settings" })
+                "health_logs" -> AppHealthLogScreen(settings = settings, padding = subPadding, onBack = { route = "settings" })
                 "general", "behavior", "privacy", "memory" -> GeneralScreen(k, settings, subPadding, onBack = { route = "settings" })
                 StorageDestination.UnifiedCloud.route -> UnifiedCloudScreen(
                     settings = settings,
@@ -1184,7 +1252,7 @@ fun NexoraApp(settings: SettingsStore) {
                 )
                 StorageDestination.Vault.route -> Column(Modifier.fillMaxSize()) {
                     ScreenHeader("Brankas Pribadi", onBack = { route = if (returnToUnified) StorageDestination.UnifiedCloud.route else "" })
-                    SafeScreen(settings, subPadding)
+                    SafeScreen(settings, subPadding, onMediaMutated = { vm.refresh() })
                 }
                 else -> when {
                     unifiedCloudMode -> {
@@ -1283,7 +1351,7 @@ fun NexoraApp(settings: SettingsStore) {
                             )
                         }
                     }
-                    tab == Tab.SAFE -> SafeScreen(settings, contentPadding)
+                    tab == Tab.SAFE -> SafeScreen(settings, contentPadding, onMediaMutated = { vm.refresh() })
                     tab == Tab.ALBUMS -> AlbumsScreen(
                         media = visibleLocalMedia,
                         columns = settings.gridColumns,
@@ -1357,6 +1425,9 @@ fun NexoraApp(settings: SettingsStore) {
                         } else null,
                         settings = settings,
                         onMediaMutated = { vm.refresh() },
+                        highlightIds = vm.newlyDetectedHighlightIds,
+                        highlightConfig = settings.fileHighlightConfig,
+                        highlightNonce = vm.newlyDetectedHighlightNonce,
                     )
                 }
             }
@@ -2107,44 +2178,81 @@ fun NexoraApp(settings: SettingsStore) {
             )
         }
 
-        // Mini HUD RAM Melayang opsional (dikendalikan sakelar debug_ram_hud)
+        // Mini HUD RAM Melayang opsional & draggable (visibilitas: DEBUG_RAM_HUD, mesin polling: DEBUG_RAM_MONITOR_ENABLED)
         if (settings.featureEnabled(com.nexoracloud.app.data.FeatureSwitches.DEBUG_RAM_HUD)) {
+            val ramMonitorOn = settings.featureEnabled(com.nexoracloud.app.data.FeatureSwitches.DEBUG_RAM_MONITOR_ENABLED)
+            val lifecycleOwner = LocalLifecycleOwner.current
             var hudSnap by remember { mutableStateOf(com.nexoracloud.app.util.RamMonitor.capture(ctx)) }
-            LaunchedEffect(Unit) {
-                while (true) {
+            LaunchedEffect(ramMonitorOn, lifecycleOwner) {
+                if (!ramMonitorOn) {
                     hudSnap = com.nexoracloud.app.util.RamMonitor.capture(ctx)
-                    kotlinx.coroutines.delay(1500L)
+                } else {
+                    lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        while (true) {
+                            hudSnap = com.nexoracloud.app.util.RamMonitor.capture(ctx)
+                            kotlinx.coroutines.delay(1500L)
+                        }
+                    }
                 }
             }
             val pssMb = hudSnap.appPssKb / 1024
             val jvmMb = hudSnap.jvmUsedBytes / (1024 * 1024)
-            val ramHudTopOffset = if (route.isEmpty() && settings.appMode == com.nexoracloud.app.data.AppMode.ORI) 72.dp else if (route.isEmpty()) 72.dp else 8.dp
-            GlassSurface(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = bars.calculateTopPadding() + ramHudTopOffset, end = 12.dp)
-                    .pressable { route = "debug" }
-                    .testTag("mini_ram_hud"),
-                shape = CircleShape,
-                strong = true,
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val density = LocalDensity.current
+                val maxW = with(density) { maxWidth.toPx() }
+                val maxH = with(density) { maxHeight.toPx() }
+                val hudW = with(density) { 156.dp.toPx() }
+                val hudH = with(density) { 36.dp.toPx() }
+                val initTopPx = with(density) { bars.calculateTopPadding().toPx() + 72.dp.toPx() }
+                val initRightMargin = with(density) { 12.dp.toPx() }
+                var hudOffsetX by remember { mutableFloatStateOf((maxW - hudW - initRightMargin).coerceAtLeast(0f)) }
+                var hudOffsetY by remember { mutableFloatStateOf(initTopPx.coerceIn(0f, (maxH - hudH).coerceAtLeast(0f))) }
+
+                GlassSurface(
+                    modifier = Modifier
+                        .offset { IntOffset(hudOffsetX.roundToInt(), hudOffsetY.roundToInt()) }
+                        .defaultMinSize(minHeight = 34.dp)
+                        .pointerInput(maxW, maxH) {
+                            detectDragGestures { change, drag ->
+                                change.consume()
+                                hudOffsetX = (hudOffsetX + drag.x).coerceIn(0f, (maxW - hudW).coerceAtLeast(0f))
+                                hudOffsetY = (hudOffsetY + drag.y).coerceIn(0f, (maxH - hudH).coerceAtLeast(0f))
+                            }
+                        }
+                        .pressable {
+                            if (!ramMonitorOn) {
+                                hudSnap = com.nexoracloud.app.util.RamMonitor.capture(ctx)
+                            }
+                            route = "debug"
+                        }
+                        .testTag("mini_ram_hud"),
+                    shape = CircleShape,
+                    strong = true,
                 ) {
-                    Box(
-                        Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(if (hudSnap.lowMemory) androidx.compose.ui.graphics.Color(0xFFEF4444) else androidx.compose.ui.graphics.Color(0xFF10B981)),
-                    )
-                    Text(
-                        "RAM ${pssMb}M • JVM ${jvmMb}M",
-                        color = t.palette.text,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
-                    )
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        !ramMonitorOn -> androidx.compose.ui.graphics.Color(0xFF94A3B8)
+                                        hudSnap.lowMemory -> androidx.compose.ui.graphics.Color(0xFFEF4444)
+                                        else -> androidx.compose.ui.graphics.Color(0xFF10B981)
+                                    },
+                                ),
+                        )
+                        Text(
+                            if (ramMonitorOn) "RAM ${pssMb}M • JVM ${jvmMb}M" else "RAM ${pssMb}M (Manual)",
+                            color = t.palette.text,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                        )
+                    }
                 }
             }
         }

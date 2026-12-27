@@ -22,6 +22,7 @@ class ActivityLog(ctx: Context) {
 
     @Synchronized
     fun add(level: String, text: String) {
+        if (!com.nexoracloud.app.data.FeatureSwitches.activityLogEnabled) return
         val list = (listOf(LogEntry(System.currentTimeMillis(), level, text)) + _entries.value).take(300)
         _entries.value = list
         val arr = JSONArray()

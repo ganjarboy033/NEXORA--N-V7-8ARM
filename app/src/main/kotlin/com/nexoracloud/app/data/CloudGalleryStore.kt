@@ -17,6 +17,7 @@ import com.nexoracloud.app.data.cloud.S3Api
 import com.nexoracloud.app.data.cloud.S3Config
 import com.nexoracloud.app.data.cloud.WebDavApi
 import com.nexoracloud.app.util.mimeFromName
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -100,10 +101,11 @@ object CloudGalleryStore {
     fun load(source: GallerySource, settings: SettingsStore, force: Boolean = false) {
         if (source == GallerySource.LOCAL) return
         val existing = states[source]
-        if (!force && existing != null && (existing.loading || (existing.connected && existing.items.isNotEmpty()))) return
+        val activeJob = probeJobs[source]
+        if (!force && existing != null && (existing.loading && activeJob?.isActive == true || (existing.connected && existing.items.isNotEmpty()))) return
 
-        probeJobs[source]?.cancel()
-        probeJobs[source] = scope.launch {
+        activeJob?.cancel()
+        val job = scope.launch {
             states[source] = (existing ?: CloudSourceData()).copy(loading = true, error = null)
             try {
                 val result = when (source) {
@@ -116,19 +118,41 @@ object CloudGalleryStore {
                     GallerySource.DROPBOX -> fetchDropbox(settings)
                     GallerySource.LOCAL -> CloudSourceData(connected = true)
                 }
-                states[source] = result
+                states[source] = result.copy(loading = false)
                 if (result.connected && result.items.isNotEmpty()) {
                     runCatching { Graph.indexDb.upsertCloudItems(source, result.items) }
                     verifyMagicBytesAsync(source, settings, result.items)
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
+                val prev = states[source] ?: existing
                 states[source] = CloudSourceData(
                     loading = false,
-                    connected = false,
+                    connected = prev?.connected ?: false,
+                    statusText = prev?.statusText.orEmpty(),
+                    items = prev?.items.orEmpty(),
                     error = e.message ?: "Gagal memuat ${source.displayName}",
                 )
+            } finally {
+                val myJob = kotlin.coroutines.coroutineContext[Job]
+                val cur = states[source]
+                if (probeJobs[source] === myJob && cur?.loading == true) {
+                    states[source] = cur.copy(loading = false)
+                }
             }
         }
+        probeJobs[source] = job
+    }
+
+    suspend fun loadAndAwait(source: GallerySource, settings: SettingsStore, force: Boolean = false): CloudSourceData {
+        if (source == GallerySource.LOCAL) return CloudSourceData(connected = true)
+        load(source, settings, force = force)
+        val job = probeJobs[source]
+        if (job != null && job.isActive) {
+            runCatching { job.join() }
+        }
+        return stateOf(source)
     }
 
     private suspend fun fetchDrive(settings: SettingsStore): CloudSourceData {

@@ -228,6 +228,7 @@ fun SafeScreen(
     padding: PaddingValues,
     initialPartition: SafePartition = SafePartition.LOCAL,
     onOpenCloud: ((List<CloudMediaItem>, Int) -> Unit)? = null,
+    onMediaMutated: () -> Unit = {},
 ) {
     val t = Nx.tokens
     val ctx = LocalContext.current
@@ -263,6 +264,13 @@ fun SafeScreen(
     val isUnlocked = activePartition in unlockedPartitions
     val hasPin = safe.hasPinConfigured(activePartition)
 
+    LaunchedEffect(partitionEntries) {
+        val valid = partitionEntries.mapTo(HashSet(partitionEntries.size)) { it.id }
+        if (selectedIds.any { it !in valid }) {
+            selectedIds = selectedIds.intersect(valid)
+        }
+    }
+
     BackHandler(enabled = selectedIds.isNotEmpty()) { selectedIds = emptySet() }
 
     DisposableEffect(Unit) {
@@ -275,25 +283,28 @@ fun SafeScreen(
         if (uris.isNotEmpty()) scope.launch {
             busy = true
             var ok = 0
-            uris.forEach { u ->
-                runCatching {
-                    var n = u.lastPathSegment ?: "safe_${System.currentTimeMillis()}"
-                    var sz = 0L
-                    ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) {
-                            c.getString(0)?.let { n = it }
-                            sz = c.getLong(1)
+            try {
+                uris.forEach { u ->
+                    runCatching {
+                        var n = u.lastPathSegment ?: "safe_${System.currentTimeMillis()}"
+                        var sz = 0L
+                        ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                c.getString(0)?.let { n = it }
+                                sz = c.getLong(1)
+                            }
                         }
+                        val mime = ctx.contentResolver.getType(u) ?: mimeFromName(n)
+                        safe.protectLocalUri(u, n, mime, sz, format)
+                        ok++
+                    }.onFailure { e ->
+                        Toast.makeText(ctx, e.message ?: "Gagal mengenkripsi", Toast.LENGTH_SHORT).show()
                     }
-                    val mime = ctx.contentResolver.getType(u) ?: mimeFromName(n)
-                    safe.protectLocalUri(u, n, mime, sz, format)
-                    ok++
-                }.onFailure { e ->
-                    Toast.makeText(ctx, e.message ?: "Gagal mengenkripsi", Toast.LENGTH_SHORT).show()
                 }
+                Toast.makeText(ctx, "$ok berkas dienkripsi (${format.ext})", Toast.LENGTH_SHORT).show()
+            } finally {
+                busy = false
             }
-            busy = false
-            Toast.makeText(ctx, "$ok berkas dienkripsi (${format.ext})", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -303,7 +314,8 @@ fun SafeScreen(
         if (destUri != null && entry != null) {
             scope.launch {
                 busy = true
-                runCatching {
+                try {
+                    runCatching {
                     val turboBuf = settings.int(SettingsStore.KEY_TURBO_BUFFER_KB, 256).coerceIn(64, 512) * 1024
                     val decFile = when (entry.partition) {
                         SafePartition.LOCAL, SafePartition.OTHER -> safe.decryptLocalToTemp(entry)
@@ -414,12 +426,14 @@ fun SafeScreen(
                             tmpZip.delete()
                         }
                     }
-                }.onSuccess {
-                    Toast.makeText(ctx, "Ekspor portabel (.${format.ext}) berhasil", Toast.LENGTH_SHORT).show()
-                }.onFailure { e ->
-                    Toast.makeText(ctx, e.message ?: "Gagal mengekspor", Toast.LENGTH_LONG).show()
+                    }.onSuccess {
+                        Toast.makeText(ctx, "Ekspor portabel (.${format.ext}) berhasil", Toast.LENGTH_SHORT).show()
+                    }.onFailure { e ->
+                        Toast.makeText(ctx, e.message ?: "Gagal mengekspor", Toast.LENGTH_LONG).show()
+                    }
+                } finally {
+                    busy = false
                 }
-                busy = false
             }
         }
     }
@@ -428,25 +442,28 @@ fun SafeScreen(
         if (uri != null) {
             scope.launch {
                 busy = true
-                runCatching {
-                    var name = uri.lastPathSegment ?: "decrypted.bin"
-                    ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) c.getString(0)?.let { name = it }
+                try {
+                    runCatching {
+                        var name = uri.lastPathSegment ?: "decrypted.bin"
+                        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) c.getString(0)?.let { name = it }
+                        }
+                        val cleanName = name.removeSuffix(".nxenc").removeSuffix(".zip").ifBlank { "decrypted.bin" }
+                        val tmpIn = File(ctx.cacheDir, "safe_tmp/ext_in_${System.nanoTime()}").apply { parentFile?.mkdirs() }
+                        val tmpOut = File(ctx.cacheDir, "safe_tmp/$cleanName")
+                        withContext(Dispatchers.IO) {
+                            ctx.contentResolver.openInputStream(uri)?.use { inp -> tmpIn.outputStream().use { inp.copyTo(it) } }
+                            PortableCryptoEngine.decryptAuto(tmpIn, tmpOut, safe.activePinFor(activePartition))
+                            tmpIn.delete()
+                        }
+                        val saved = copyToDownloads(ctx, tmpOut, cleanName, mimeFromName(cleanName))
+                        Toast.makeText(ctx, "Berhasil didekripsi ke Download/Nexora Cloud ($saved)", Toast.LENGTH_LONG).show()
+                    }.onFailure { e ->
+                        Toast.makeText(ctx, e.message ?: "Gagal mendekripsi berkas", Toast.LENGTH_LONG).show()
                     }
-                    val cleanName = name.removeSuffix(".nxenc").removeSuffix(".zip").ifBlank { "decrypted.bin" }
-                    val tmpIn = File(ctx.cacheDir, "safe_tmp/ext_in_${System.nanoTime()}").apply { parentFile?.mkdirs() }
-                    val tmpOut = File(ctx.cacheDir, "safe_tmp/$cleanName")
-                    withContext(Dispatchers.IO) {
-                        ctx.contentResolver.openInputStream(uri)?.use { inp -> tmpIn.outputStream().use { inp.copyTo(it) } }
-                        PortableCryptoEngine.decryptAuto(tmpIn, tmpOut, safe.activePinFor(activePartition))
-                        tmpIn.delete()
-                    }
-                    val saved = copyToDownloads(ctx, tmpOut, cleanName, mimeFromName(cleanName))
-                    Toast.makeText(ctx, "Berhasil didekripsi ke Download/Nexora Cloud ($saved)", Toast.LENGTH_LONG).show()
-                }.onFailure { e ->
-                    Toast.makeText(ctx, e.message ?: "Gagal mendekripsi berkas", Toast.LENGTH_LONG).show()
+                } finally {
+                    busy = false
                 }
-                busy = false
             }
         }
     }
@@ -455,22 +472,32 @@ fun SafeScreen(
         if (list.isEmpty()) return
         scope.launch {
             busy = true
-            var ok = 0
-            val cloudIds = list.filter { it.partition != SafePartition.LOCAL && it.partition != SafePartition.OTHER }.map { it.id }.toSet()
-            if (cloudIds.isNotEmpty()) {
-                ok += safe.restoreCloudEntries(cloudIds)
-            }
-            list.filter { it.partition == SafePartition.LOCAL || it.partition == SafePartition.OTHER }.forEach { e ->
-                runCatching {
-                    safe.restoreLocalEntry(e)
-                    ok++
-                }.onFailure { err ->
-                    Toast.makeText(ctx, "${e.name}: ${err.message}", Toast.LENGTH_SHORT).show()
+            try {
+                var ok = 0
+                var localRestored = 0
+                val cloudList = list.filter { it.partition != SafePartition.LOCAL && it.partition != SafePartition.OTHER }
+                val cloudIds = cloudList.map { it.id }.toSet()
+                if (cloudIds.isNotEmpty()) {
+                    ok += safe.restoreCloudEntries(cloudIds)
+                    cloudList.mapNotNull { it.partition.source }.distinct().forEach { src ->
+                        CloudGalleryStore.load(src, settings, force = false)
+                    }
                 }
+                list.filter { it.partition == SafePartition.LOCAL || it.partition == SafePartition.OTHER }.forEach { e ->
+                    runCatching {
+                        safe.restoreLocalEntry(e)
+                        ok++
+                        localRestored++
+                    }.onFailure { err ->
+                        Toast.makeText(ctx, "${e.name}: ${err.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                if (localRestored > 0) onMediaMutated()
+                selectedIds = emptySet()
+                Toast.makeText(ctx, "$ok item dikembalikan dari Aman ke galeri", Toast.LENGTH_SHORT).show()
+            } finally {
+                busy = false
             }
-            busy = false
-            selectedIds = emptySet()
-            Toast.makeText(ctx, "$ok item dikembalikan dari Aman ke galeri", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -856,14 +883,17 @@ fun SafeScreen(
                 val targets = selectedEntries
                 scope.launch {
                     busy = true
-                    val n = safe.deleteEntries(targets, settings)
-                    busy = false
-                    selectedIds = emptySet()
-                    val src = activePartition.source
-                    if (src != null && activePartition != SafePartition.LOCAL) {
-                        CloudGalleryStore.load(src, settings, force = true)
+                    try {
+                        val n = safe.deleteEntries(targets, settings)
+                        selectedIds = emptySet()
+                        val src = activePartition.source
+                        if (src != null && activePartition != SafePartition.LOCAL) {
+                            CloudGalleryStore.load(src, settings, force = true)
+                        }
+                        Toast.makeText(ctx, "$n item dihapus permanen", Toast.LENGTH_SHORT).show()
+                    } finally {
+                        busy = false
                     }
-                    Toast.makeText(ctx, "$n item dihapus permanen", Toast.LENGTH_SHORT).show()
                 }
             },
         )

@@ -9,6 +9,8 @@ import com.nexoracloud.app.transfer.UploadRequest
 import com.nexoracloud.app.util.mimeFromName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -108,10 +110,11 @@ object DualPaneRepository {
 
         // Cloud & Telegram (TDLib): tampilkan SEMUA jenis file termasuk dokumen, APK, ZIP, kode, audio, media.
         val state = CloudGalleryStore.stateOf(source)
-        if (forceRefresh || state.items.isEmpty()) {
-            CloudGalleryStore.load(source, settings, force = forceRefresh)
+        val allItems = if (forceRefresh || state.items.isEmpty()) {
+            CloudGalleryStore.loadAndAwait(source, settings, force = forceRefresh).items
+        } else {
+            state.items
         }
-        val allItems = CloudGalleryStore.stateOf(source).items
         val normCurrent = folderPath.trim('/')
         val subDirs = LinkedHashMap<String, DualPaneEntry>()
         val files = ArrayList<DualPaneEntry>()
@@ -206,13 +209,35 @@ object DualPaneRepository {
 
         if (entry.source == GallerySource.LOCAL && targetSource != GallerySource.LOCAL) {
             val src = entry.localFile ?: error("Berkas lokal tidak valid")
-            if (src.isDirectory) error("Pilih file atau kompres ke ZIP terlebih dahulu untuk upload folder")
             val targetName = transferTargetFromGallerySource(targetSource)
+            val baseDest = targetFolder.trim('/')
+            if (src.isDirectory) {
+                var uploaded = 0
+                src.walkTopDown().filter { it.isFile }.forEach { f ->
+                    val rel = f.parentFile?.relativeToOrNull(src)?.path?.replace('\\', '/').orEmpty()
+                    val remoteFolder = listOf(baseDest, src.name, rel).filter { it.isNotEmpty() }.joinToString("/")
+                    Graph.transfers.uploadNow(
+                        UploadRequest(
+                            uri = Uri.fromFile(f),
+                            name = f.name,
+                            folder = remoteFolder,
+                            chatId = settings.cloudChatId,
+                            size = f.length(),
+                            target = targetName,
+                            mime = mimeFromName(f.name),
+                        ),
+                    )
+                    uploaded++
+                }
+                if (isMove) src.deleteRecursively()
+                return@withContext if (isMove) "Folder ($uploaded file) dipindah ke ${targetSource.displayName}"
+                else "Folder ($uploaded file) disalin ke ${targetSource.displayName}"
+            }
             Graph.transfers.uploadNow(
                 UploadRequest(
                     uri = Uri.fromFile(src),
                     name = src.name,
-                    folder = targetFolder.trim('/'),
+                    folder = baseDest,
                     chatId = settings.cloudChatId,
                     size = src.length(),
                     target = targetName,
@@ -597,3 +622,92 @@ object DualPaneArchiveHelper {
         zos.closeEntry()
     }
 }
+
+data class DualPaneBookmark(
+    val id: String,
+    val label: String,
+    val source: GallerySource,
+    val folderPath: String,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+object DualPaneBookmarkStore {
+    private const val PREF_NAME = "nexora_dualpane_bookmarks"
+    private const val KEY_LIST = "bookmarks_json"
+
+    fun list(ctx: Context): List<DualPaneBookmark> = runCatching {
+        val sp = ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val arr = JSONArray(sp.getString(KEY_LIST, "[]") ?: "[]")
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val src = runCatching { GallerySource.valueOf(o.optString("s")) }.getOrNull() ?: return@mapNotNull null
+            DualPaneBookmark(
+                id = o.optString("id"),
+                label = o.optString("l"),
+                source = src,
+                folderPath = o.optString("p"),
+                createdAt = o.optLong("t"),
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    fun add(ctx: Context, label: String, source: GallerySource, folderPath: String): List<DualPaneBookmark> {
+        val cur = list(ctx).filterNot { it.source == source && it.folderPath == folderPath }
+        val next = listOf(
+            DualPaneBookmark(
+                id = "${source.name}:$folderPath",
+                label = label.ifBlank { folderPath.substringAfterLast('/').ifBlank { source.displayName } },
+                source = source,
+                folderPath = folderPath,
+            ),
+        ) + cur
+        save(ctx, next.take(40))
+        return next.take(40)
+    }
+
+    fun remove(ctx: Context, id: String): List<DualPaneBookmark> {
+        val next = list(ctx).filterNot { it.id == id }
+        save(ctx, next)
+        return next
+    }
+
+    private fun save(ctx: Context, items: List<DualPaneBookmark>) {
+        val arr = JSONArray()
+        items.forEach { b ->
+            arr.put(
+                JSONObject()
+                    .put("id", b.id)
+                    .put("l", b.label)
+                    .put("s", b.source.name)
+                    .put("p", b.folderPath)
+                    .put("t", b.createdAt),
+            )
+        }
+        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_LIST, arr.toString()).apply()
+    }
+
+    fun buildShareLink(settings: SettingsStore, entry: DualPaneEntry): String {
+        val ci = entry.cloudItem
+        return when (entry.source) {
+            GallerySource.LOCAL -> entry.fullPath
+            GallerySource.GOOGLE_DRIVE -> "https://drive.google.com/file/d/${ci?.id ?: entry.id}/view"
+            GallerySource.GITHUB -> {
+                val repo = settings.str("gh_repo").ifBlank { "repo" }
+                val branch = settings.str("gh_branch", "main").ifEmpty { "main" }
+                "https://github.com/$repo/blob/$branch/${entry.fullPath.trimStart('/')}"
+            }
+            GallerySource.TELEGRAM -> {
+                val chatId = ci?.chatId ?: 0L
+                val msgId = ci?.messageId ?: 0L
+                if (chatId != 0L && msgId != 0L) "https://t.me/c/${kotlin.math.abs(chatId).toString().removePrefix("100")}/$msgId"
+                else "Telegram • ${entry.name}"
+            }
+            GallerySource.WEBDAV -> "${settings.str("webdav_url").trimEnd('/')}/${entry.fullPath.trimStart('/')}"
+            GallerySource.FTP_SFTP -> "${settings.str("ftp_protocol", "sftp").lowercase()}://${settings.str("ftp_host")}/${entry.fullPath.trimStart('/')}"
+            GallerySource.S3 -> "s3://${settings.str("s3_bucket")}/${entry.fullPath.trimStart('/')}"
+            GallerySource.DROPBOX -> "dropbox://${entry.fullPath.trimStart('/')}"
+        }
+    }
+}
+

@@ -81,12 +81,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nexoracloud.app.data.FileHighlightConfig
 import com.nexoracloud.app.data.GalleryGroupMode
 import com.nexoracloud.app.data.GalleryViewMode
 import com.nexoracloud.app.data.MagicBytesInspector
 import com.nexoracloud.app.data.MagicResult
 import com.nexoracloud.app.data.MagicStatus
 import com.nexoracloud.app.data.MediaItem
+import com.nexoracloud.app.data.blinkHighlight
 import com.nexoracloud.app.data.formatDurationMs
 import com.nexoracloud.app.data.formatGroupHeaderLabel
 import com.nexoracloud.app.ui.theme.Nx
@@ -166,6 +168,9 @@ fun MediaGrid(
     onLongPressEmptySpace: (() -> Unit)? = null,
     hapticEnabled: Boolean = true,
     onSelectDateGroup: ((List<Long>) -> Unit)? = null,
+    highlightIds: Set<Long> = emptySet(),
+    highlightConfig: FileHighlightConfig = FileHighlightConfig(),
+    highlightNonce: Int = 0,
 ) {
     val effectiveCols = when (viewMode) {
         GalleryViewMode.LIST -> 1
@@ -466,6 +471,7 @@ fun MediaGrid(
                         } else Modifier
 
                         if (viewMode == GalleryViewMode.LIST || viewMode == GalleryViewMode.SEMI) {
+                            val isHighlighted = row.item.id in highlightIds
                             val thumbSize = if (viewMode == GalleryViewMode.LIST) 58.dp else 52.dp
                             Row(
                                 Modifier
@@ -483,6 +489,13 @@ fun MediaGrid(
                                             else -> t.palette.muted.copy(alpha = 0.16f)
                                         },
                                         shape,
+                                    )
+                                    .blinkHighlight(
+                                        active = isHighlighted && !isSel,
+                                        config = highlightConfig,
+                                        shape = shape,
+                                        durationMs = 5_000L,
+                                        key = highlightNonce to row.item.id,
                                     )
                                     .combinedClickable(
                                         onClick = {
@@ -559,6 +572,7 @@ fun MediaGrid(
                                 }
                             }
                         } else {
+                            val isHighlighted = row.item.id in highlightIds
                             val cellAspect = if (viewMode == GalleryViewMode.MOSAIC && effectiveCols >= 3 && row.mosaicSlot % 5 == 0) 2.02f else 1f
                             Box(
                                 Modifier
@@ -574,6 +588,13 @@ fun MediaGrid(
                                             disguised -> Modifier.border(2.dp, Color(0xFFF59E0B), shape)
                                             else -> Modifier
                                         },
+                                    )
+                                    .blinkHighlight(
+                                        active = isHighlighted && !isSel,
+                                        config = highlightConfig,
+                                        shape = shape,
+                                        durationMs = 5_000L,
+                                        key = highlightNonce to row.item.id,
                                     )
                                     .combinedClickable(
                                         onClick = {
@@ -672,6 +693,18 @@ fun MediaGrid(
                                             fontSize = if (effectiveCols >= 4) 8.5.sp else 9.5.sp,
                                             fontWeight = FontWeight.SemiBold,
                                         )
+                                    }
+                                }
+                                if (isHighlighted && !inSelectionMode && !disguised) {
+                                    Box(
+                                        Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(4.dp)
+                                            .clip(CircleShape)
+                                            .background(t.accent.copy(alpha = 0.92f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Text("Baru", color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold)
                                     }
                                 }
                                 if (inSelectionMode) {

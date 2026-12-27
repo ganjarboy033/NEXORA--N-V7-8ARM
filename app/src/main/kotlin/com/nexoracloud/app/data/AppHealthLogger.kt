@@ -17,6 +17,7 @@ object AppHealthLogger {
     private val memoryErrors = mutableListOf<HealthError>()
 
     fun logError(context: Context?, module: String, message: String, t: Throwable? = null) {
+        if (!FeatureSwitches.healthDiagnosticsEnabled) return
         val detail = if (t != null) "$message (${t.javaClass.simpleName}: ${t.message})" else message
         val entry = HealthError(module = module, message = detail)
         synchronized(memoryErrors) {

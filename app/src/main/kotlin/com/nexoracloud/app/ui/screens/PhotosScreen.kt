@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nexoracloud.app.data.FileHighlightConfig
 import com.nexoracloud.app.data.GalleryDisplayPrefs
 import com.nexoracloud.app.data.GalleryGroupMode
 import com.nexoracloud.app.data.GalleryViewMode
@@ -84,6 +85,9 @@ fun PhotosScreen(
     onQuickShareFav: (() -> Unit)? = null,
     settings: SettingsStore? = null,
     onMediaMutated: () -> Unit = {},
+    highlightIds: Set<Long> = emptySet(),
+    highlightConfig: FileHighlightConfig = FileHighlightConfig(),
+    highlightNonce: Int = 0,
 ) {
     val t = Nx.tokens
     var showDuplicates by rememberSaveable { mutableStateOf(false) }
@@ -226,6 +230,9 @@ fun PhotosScreen(
             onLongPressEmptySpace = onLongPressEmptySpace,
             hapticEnabled = hapticEnabled,
             onSelectDateGroup = onSelectDateGroup,
+            highlightIds = highlightIds,
+            highlightConfig = highlightConfig,
+            highlightNonce = highlightNonce,
             headerContent = {
                 item(span = { GridItemSpan(maxLineSpan) }) { quickActionRow() }
                 if (showControlBar && onChangePrefs != null && (showGroup || showSort || showFilter || showViewModes)) {

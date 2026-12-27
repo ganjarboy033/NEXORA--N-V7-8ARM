@@ -722,6 +722,21 @@ fun OnlinePhotosView(
                                 Text("Channel ($readCount)", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                             }
                         }
+                        if (onOpenDualPaneFm != null) {
+                            Row(
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF0EA5E9).copy(alpha = 0.20f))
+                                    .pressable { onOpenDualPaneFm(source) }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .testTag("online_empty_open_mt_fm_${source.name.lowercase()}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Rounded.Folder, "MT Manager", tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
+                                Text("MT Manager", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            }
+                        }
                         val logoutLabel = when (source) {
                             GallerySource.TELEGRAM -> "Logout Akun ${auth.accountSummary()}"
                             GallerySource.GOOGLE_DRIVE -> "Logout ${settings.str("gdrive_email").ifBlank { "Google Drive" }}"
@@ -846,6 +861,10 @@ fun OnlinePhotosView(
                 },
                 headerContent = {
                     item(span = { GridItemSpan(maxLineSpan) }) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -933,10 +952,10 @@ fun OnlinePhotosView(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    Icon(Icons.Rounded.Folder, "File Manager", tint = t.accent, modifier = Modifier.size(15.dp))
+                                    Icon(Icons.Rounded.Folder, "MT Manager (Dual-Pane)", tint = Color(0xFF38BDF8), modifier = Modifier.size(15.dp))
                                     Text(
-                                        "File Manager",
-                                        color = t.accent,
+                                        "MT Manager",
+                                        color = Color(0xFF38BDF8),
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.sp,
                                     )
@@ -1028,6 +1047,7 @@ fun OnlinePhotosView(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 },

@@ -57,6 +57,14 @@ object Graph {
             if (graphInitialized) return
             appContext = app.applicationContext
 
+            // Pre-siapkan direktori & berkas store ML Kit agar log native proto_data_store.cc tidak error saat boot awal
+            safeInit("MlKitStorage") {
+                val mlDir = java.io.File(appContext.filesDir, "com.google.mlkit.acceleration")
+                if (!mlDir.exists()) mlDir.mkdirs()
+                val storeFile = java.io.File(mlDir, "com.google.perception.acceleration_analytics_storage_v2.")
+                if (!storeFile.exists()) storeFile.createNewFile()
+            }
+
             // 1. Logger & storage lokal paling awal agar tidak pernah null saat modul lain init
             safeInit("DebugLogger") { DebugLogger.init(appContext) }
             safeInit("NexoraIndexDb") { indexDb = NexoraIndexDb(app) }
