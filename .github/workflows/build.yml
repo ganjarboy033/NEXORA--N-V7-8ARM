@@ -14,6 +14,16 @@ on:
           - both
           - debug
           - release
+      abi:
+        description: "Pilihan arsitektur CPU (v7a / v8a)"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - arm64-v8a
+          - armeabi-v7a
+          - universal
 
 permissions:
   contents: read
@@ -104,26 +114,7 @@ jobs:
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      # Cache TDLib prebuilt agar build berikutnya lebih cepat
-      - name: Cache prebuilt TDLib
-        id: tdlib-cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ steps.proj.outputs.dir }}/app/libs/classes3.jar
-            ${{ steps.proj.outputs.dir }}/app/src/main/jniLibs/arm64-v8a/libtdjni.so
-          key: tdlib-arm64-v8a-v1
-
-      - name: Fetch prebuilt TDLib (classes3.jar + libtdjni.so)
-        working-directory: ${{ steps.proj.outputs.dir }}
-        shell: bash
-        run: |
-          if [ ! -s "app/libs/classes3.jar" ] || [ ! -s "app/src/main/jniLibs/arm64-v8a/libtdjni.so" ]; then
-            bash scripts/fetch-tdlib.sh
-          else
-            echo "TDLib diambil dari cache:"
-            ls -lh app/libs/classes3.jar app/src/main/jniLibs/arm64-v8a/libtdjni.so
-          fi
+      # TDLib multi-ABI (armeabi-v7a & arm64-v8a) otomatis diunduh & di-cache oleh Gradle (Maven Central)
 
       # Pastikan google-services.json selalu tersedia & tervalidasi di CI (Secret -> Repo -> Fallback valid)
       - name: Prepare Google Services Config
@@ -206,25 +197,45 @@ jobs:
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Tentukan task Gradle berdasarkan input manual (default: both)
-      - name: Select build tasks
+      # Tentukan task Gradle & daftar ABI berdasarkan input manual
+      - name: Select build tasks & ABI
         id: tasks
         shell: bash
         run: |
           TYPE="${{ inputs.build_type || 'both' }}"
+          ABI_CHOICE="${{ inputs.abi || 'both' }}"
           echo "type=$TYPE" >> "$GITHUB_OUTPUT"
+          echo "abi_choice=$ABI_CHOICE" >> "$GITHUB_OUTPUT"
           case "$TYPE" in
             debug)   echo "gradle_tasks=assembleDebug" >> "$GITHUB_OUTPUT" ;;
             release) echo "gradle_tasks=assembleRelease" >> "$GITHUB_OUTPUT" ;;
             *)       echo "gradle_tasks=assembleDebug assembleRelease" >> "$GITHUB_OUTPUT" ;;
           esac
+          case "$ABI_CHOICE" in
+            arm64-v8a)   echo "abi_list=arm64-v8a" >> "$GITHUB_OUTPUT" ;;
+            armeabi-v7a) echo "abi_list=armeabi-v7a" >> "$GITHUB_OUTPUT" ;;
+            universal)   echo "abi_list=universal" >> "$GITHUB_OUTPUT" ;;
+            *)           echo "abi_list=arm64-v8a armeabi-v7a" >> "$GITHUB_OUTPUT" ;;
+          esac
 
-      - name: Build APK (${{ steps.tasks.outputs.type }})
+      - name: Build APK (${{ steps.tasks.outputs.type }} | ${{ steps.tasks.outputs.abi_choice }})
         working-directory: ${{ steps.proj.outputs.dir }}
         shell: bash
         run: |
           chmod +x gradlew
-          ./gradlew ${{ steps.tasks.outputs.gradle_tasks }} --no-daemon --stacktrace
+          rm -rf ci-apks
+          mkdir -p ci-apks
+          for ABI in ${{ steps.tasks.outputs.abi_list }}; do
+            echo "=== Building ABI: $ABI ==="
+            ./gradlew ${{ steps.tasks.outputs.gradle_tasks }} -PNEXORA_ABI="$ABI" --no-daemon --stacktrace
+            for KIND in debug release; do
+              SRC="app/build/outputs/apk/$KIND/app-$KIND.apk"
+              if [ -f "$SRC" ]; then
+                mkdir -p "ci-apks/$ABI/$KIND"
+                cp "$SRC" "ci-apks/$ABI/$KIND/nexora-cloud-$KIND-$ABI.apk"
+              fi
+            done
+          done
 
       # Tampilkan ringkasan ukuran APK di halaman GitHub Actions
       - name: APK size summary
@@ -232,30 +243,66 @@ jobs:
         shell: bash
         run: |
           {
-            echo "### Ringkasan Ukuran APK"
+            echo "### Ringkasan Ukuran APK (v7a / v8a)"
             echo ""
-            for f in app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk; do
+            for f in ci-apks/*/*/*.apk; do
               if [ -f "$f" ]; then
                 SIZE="$(du -h "$f" | cut -f1)"
-                echo "- \`$f\` — **$SIZE**"
+                echo "- \`$(basename "$f")\` — **$SIZE**"
               fi
             done
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Debug APK
-        if: steps.tasks.outputs.type == 'debug' || steps.tasks.outputs.type == 'both'
+      - name: Upload Debug APK (arm64-v8a / v8a)
+        if: (steps.tasks.outputs.type == 'debug' || steps.tasks.outputs.type == 'both') && (steps.tasks.outputs.abi_choice == 'arm64-v8a' || steps.tasks.outputs.abi_choice == 'both')
         uses: actions/upload-artifact@v4
         with:
-          name: nexora-native-debug-apk
-          path: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          name: nexora-native-debug-arm64-v8a-apk
+          path: ${{ steps.proj.outputs.dir }}/ci-apks/arm64-v8a/debug/*.apk
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload Release APK (R8 Minified & Shrunk)
-        if: steps.tasks.outputs.type == 'release' || steps.tasks.outputs.type == 'both'
+      - name: Upload Debug APK (armeabi-v7a / v7a)
+        if: (steps.tasks.outputs.type == 'debug' || steps.tasks.outputs.type == 'both') && (steps.tasks.outputs.abi_choice == 'armeabi-v7a' || steps.tasks.outputs.abi_choice == 'both')
         uses: actions/upload-artifact@v4
         with:
-          name: nexora-native-release-apk
-          path: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/release/*.apk
+          name: nexora-native-debug-armeabi-v7a-apk
+          path: ${{ steps.proj.outputs.dir }}/ci-apks/armeabi-v7a/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Debug APK (universal v7a+v8a)
+        if: (steps.tasks.outputs.type == 'debug' || steps.tasks.outputs.type == 'both') && steps.tasks.outputs.abi_choice == 'universal'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexora-native-debug-universal-apk
+          path: ${{ steps.proj.outputs.dir }}/ci-apks/universal/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Release APK (arm64-v8a / v8a)
+        if: (steps.tasks.outputs.type == 'release' || steps.tasks.outputs.type == 'both') && (steps.tasks.outputs.abi_choice == 'arm64-v8a' || steps.tasks.outputs.abi_choice == 'both')
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexora-native-release-arm64-v8a-apk
+          path: ${{ steps.proj.outputs.dir }}/ci-apks/arm64-v8a/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Release APK (armeabi-v7a / v7a)
+        if: (steps.tasks.outputs.type == 'release' || steps.tasks.outputs.type == 'both') && (steps.tasks.outputs.abi_choice == 'armeabi-v7a' || steps.tasks.outputs.abi_choice == 'both')
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexora-native-release-armeabi-v7a-apk
+          path: ${{ steps.proj.outputs.dir }}/ci-apks/armeabi-v7a/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Release APK (universal v7a+v8a)
+        if: (steps.tasks.outputs.type == 'release' || steps.tasks.outputs.type == 'both') && steps.tasks.outputs.abi_choice == 'universal'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexora-native-release-universal-apk
+          path: ${{ steps.proj.outputs.dir }}/ci-apks/universal/release/*.apk
           if-no-files-found: error
           retention-days: 14

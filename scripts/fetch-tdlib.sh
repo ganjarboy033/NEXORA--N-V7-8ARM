@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Mengunduh TDLib prebuilt yang sama dengan yang dipakai CI versi web (arm64-v8a).
+# TDLib multi-ABI (armeabi-v7a & arm64-v8a) sekarang otomatis diunduh oleh Gradle
+# lewat Maven Central (io.github.tdlib-android:core:0.1.7).
+# Gunakan -PNEXORA_ABI=armeabi-v7a | arm64-v8a | universal saat build APK.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-mkdir -p app/libs app/src/main/jniLibs/arm64-v8a
-curl -fSL "https://raw.githubusercontent.com/ganjarboy033/lib/main/classes3.jar" -o app/libs/classes3.jar
-curl -fSL "https://raw.githubusercontent.com/ganjarboy033/lib/main/libtdjni.so" -o app/src/main/jniLibs/arm64-v8a/libtdjni.so
-ls -lh app/libs app/src/main/jniLibs/arm64-v8a
+rm -f app/libs/classes3.jar app/src/main/jniLibs/arm64-v8a/libtdjni.so
+echo "TDLib multi-ABI (v7a + v8a) aktif via Gradle Maven Central."
+echo "Contoh build:"
+echo "  ./gradlew assembleRelease -PNEXORA_ABI=armeabi-v7a   # khusus v7a"
+echo "  ./gradlew assembleRelease -PNEXORA_ABI=arm64-v8a     # khusus v8a"
+echo "  ./gradlew assembleRelease -PNEXORA_ABI=universal     # gabungan v7a + v8a"

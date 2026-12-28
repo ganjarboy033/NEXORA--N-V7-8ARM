@@ -29,7 +29,7 @@ Modul `:app` adalah inti aplikasi Android **Nexora Cloud ID** yang dibangun meng
 | :--- | :--- |
 | **Paket & Versi** | `com.nexoracloud.app` • `versionCode = 30` • `versionName = "30.0.0"` |
 | **SDK Android** | `minSdk = 26` (Android 8.0) • `compileSdk = 35` • `targetSdk = 35` |
-| **ABI Native** | `arm64-v8a` (`libtdjni.so` + `classes3.jar`) |
+| **ABI Native** | `armeabi-v7a` (v7a) & `arm64-v8a` (v8a) — `io.github.tdlib-android:core:0.1.7` |
 | **UI & Navigasi** | Jetpack Compose BOM (`2024.12.01`), Material 3, Glass & Motion Engine |
 | **Jaringan & Cloud** | OkHttp 4.12, Apache Commons Net 3.11.1, JSch 0.2.21, Play Services Auth 21.3, Browser Custom Tabs |
 | **Media & AI Lokal** | Media3 ExoPlayer 1.5, ML Kit Image Labeling 17.0.9 & Face Detection 16.1.7, ExifInterface 1.4.2, ZXing 3.5.3 |
@@ -39,8 +39,8 @@ Modul `:app` adalah inti aplikasi Android **Nexora Cloud ID** yang dibangun meng
 
 ## Panduan Build Singkat
 
-1. Unduh pustaka TDLib prebuilt jika belum tersedia (`./scripts/fetch-tdlib.sh` — otomatis dijalankan oleh task `fetchTdlib` saat `preBuild`).
-2. Jalankan `./gradlew assembleDebug` untuk build cepat atau `./gradlew assembleRelease` untuk build rilis teroptimasi (R8 + Resource Shrinking).
+1. Jalankan `./gradlew assembleDebug` (default `universal`: `armeabi-v7a` + `arm64-v8a`) atau `./gradlew assembleRelease` untuk build rilis teroptimasi (R8 + Resource Shrinking).
+2. Untuk memilih arsitektur tertentu, tambahkan `-PNEXORA_ABI=armeabi-v7a` (khusus **v7a** 32-bit), `-PNEXORA_ABI=arm64-v8a` (khusus **v8a** 64-bit), atau `-PNEXORA_ABI=universal` (gabungan keduanya).
 
 ---
 © 2026 Nexora Cloud ID (`v30.0.0`)

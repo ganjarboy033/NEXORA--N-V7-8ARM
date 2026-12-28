@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.nexoracloud.app.BuildConfig
 import com.nexoracloud.app.Graph
 import com.nexoracloud.app.data.FeatureSwitches
 import com.nexoracloud.app.data.SettingsStore
@@ -160,7 +161,8 @@ fun DebugScreen(
         appendLine("SHA-256: ${signing.sha256}")
         appendLine("Redirect URI: ${settings.str("google_redirect_uri", GoogleAuthManager.DEFAULT_REDIRECT_URI)}")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
-        appendLine("ABIs: ${Build.SUPPORTED_ABIS.joinToString()}")
+        appendLine("Target ABI APK: ${BuildConfig.NEXORA_ABI}")
+        appendLine("Device ABIs: ${Build.SUPPORTED_ABIS.joinToString()}")
         appendLine("RAM Sistem: ${humanSize(ramSnapshot.systemUsedBytes)} / ${humanSize(ramSnapshot.systemTotalBytes)} (LowMem=${ramSnapshot.lowMemory})")
         appendLine("RAM App PSS: ${humanSize(ramSnapshot.appPssBytes)} | Native: ${humanSize(ramSnapshot.nativeHeapAllocatedBytes)} | JVM: ${humanSize(ramSnapshot.jvmUsedBytes)} / ${humanSize(ramSnapshot.jvmMaxBytes)} | Graphics: ${humanSize(ramSnapshot.graphicsBytes)}")
         appendLine("Simpan Sesi: global=${settings.isSaveSessionGlobal()}, gdrive=${settings.isSaveSessionProvider(SettingsStore.PROVIDER_GDRIVE)}, github=${settings.isSaveSessionProvider(SettingsStore.PROVIDER_GITHUB)}, tg=${settings.isSaveSessionProvider(SettingsStore.PROVIDER_TELEGRAM)}, webdav=${settings.isSaveSessionProvider(SettingsStore.PROVIDER_WEBDAV)}, ftp=${settings.isSaveSessionProvider(SettingsStore.PROVIDER_FTP)}, s3=${settings.isSaveSessionProvider(SettingsStore.PROVIDER_S3)}, dropbox=${settings.isSaveSessionProvider(SettingsStore.PROVIDER_DROPBOX)}")
@@ -392,7 +394,8 @@ fun DebugScreen(
                     Text(
                         "Versi: v${settings.appVersionName} (Build ${settings.appVersionCode})\n" +
                             "Perangkat: ${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
-                            "ABI: ${Build.SUPPORTED_ABIS.joinToString()}\n" +
+                            "ABI APK: ${BuildConfig.NEXORA_ABI}\n" +
+                            "ABI Perangkat: ${Build.SUPPORTED_ABIS.joinToString()}\n" +
                             "Cache: ${humanSize(cacheBytes)} • TDLib: ${humanSize(tdBytes)}\n" +
                             "Aman Lokal: ${humanSize(safeBytes)} • Offline Cloud: ${humanSize(offlineBytes)}",
                         color = t.palette.muted,

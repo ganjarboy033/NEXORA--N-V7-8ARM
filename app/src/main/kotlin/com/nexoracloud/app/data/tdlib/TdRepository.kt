@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
+import com.nexoracloud.app.BuildConfig
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.util.DebugLogger
 import com.nexoracloud.app.util.mimeFromName
@@ -463,7 +464,7 @@ class TdRepository(context: Context) {
                 setState {
                     it.copy(
                         step = "NativeUnavailable",
-                        error = "libtdjni.so tidak tersedia untuk ABI perangkat (${Build.SUPPORTED_ABIS.joinToString()}).",
+                        error = "libtdjni.so tidak tersedia untuk ABI perangkat (${Build.SUPPORTED_ABIS.joinToString()}). Target APK: ${BuildConfig.NEXORA_ABI}.",
                     )
                 }
                 return
@@ -931,7 +932,7 @@ class TdRepository(context: Context) {
                 }
                 if (isForum) {
                     runCatching {
-                        val ft = call(TdApi.GetForumTopics(cid, "", 0, 0L, 0, 50), 15_000)
+                        val ft = call(TdApi.GetForumTopics(cid, "", 0L, false, false, 0, 0L, 0, 50), 15_000)
                         ft.topics?.forEach { tp -> tp.info?.name?.let { topics += it } }
                     }
                 }

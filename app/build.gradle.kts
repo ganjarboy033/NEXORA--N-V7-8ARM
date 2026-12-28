@@ -1,7 +1,3 @@
-import java.net.URI
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -20,8 +16,26 @@ android {
         versionName = "30.0.0"
         // Pangkas bahasa library pihak ketiga yang tidak dipakai (hemat ukuran APK)
         resourceConfigurations += listOf("id", "in", "en")
-        // libtdjni.so hanya tersedia untuk arm64-v8a (lihat scripts/fetch-tdlib.sh)
-        ndk { abiFilters += "arm64-v8a" }
+        // Pilihan ABI via gradle.properties / -PNEXORA_ABI=armeabi-v7a | arm64-v8a | universal
+        val requestedAbi = (providers.gradleProperty("NEXORA_ABI").orNull ?: "universal")
+            .trim()
+            .lowercase()
+        val resolvedAbis = when (requestedAbi) {
+            "v7a", "armeabi-v7a" -> listOf("armeabi-v7a")
+            "v8a", "arm64-v8a" -> listOf("arm64-v8a")
+            "universal", "both", "all" -> listOf("armeabi-v7a", "arm64-v8a")
+            else -> requestedAbi.split(',')
+                .map { it.trim() }
+                .filter { it in setOf("armeabi-v7a", "arm64-v8a") }
+                .ifEmpty { listOf("armeabi-v7a", "arm64-v8a") }
+        }
+        val resolvedAbiLabel = if (resolvedAbis.size > 1) {
+            "universal (${resolvedAbis.joinToString(" + ")})"
+        } else {
+            resolvedAbis.first()
+        }
+        ndk { abiFilters += resolvedAbis }
+        buildConfigField("String", "NEXORA_ABI", "\"$resolvedAbiLabel\"")
     }
 
     signingConfigs {
@@ -112,42 +126,7 @@ dependencies {
     implementation("androidx.exifinterface:exifinterface:1.4.2") // Ekstraksi koordinat GPS & tanggal EXIF foto
     implementation("androidx.documentfile:documentfile:1.0.1") // Dukungan SD Card, USB OTG & folder unduhan SAF
 
-    // TDLib prebuilt: app/libs/classes3.jar  +  app/src/main/jniLibs/arm64-v8a/libtdjni.so
-    // Unduh dengan:  ./scripts/fetch-tdlib.sh
-    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.jar"))))
-}
-
-val fetchTdlib by tasks.registering {
-    val jarFile = file("libs/classes3.jar")
-    val soFile = file("src/main/jniLibs/arm64-v8a/libtdjni.so")
-    outputs.files(jarFile, soFile)
-    onlyIf { !jarFile.exists() || jarFile.length() == 0L || !soFile.exists() || soFile.length() == 0L }
-    doLast {
-        fun download(url: String, dest: File) {
-            dest.parentFile.mkdirs()
-            val tmp = File(dest.parentFile, "${dest.name}.tmp")
-            val conn = URI(url).toURL().openConnection().apply {
-                connectTimeout = 15_000
-                readTimeout = 30_000
-            }
-            conn.getInputStream().use { input ->
-                Files.copy(input, tmp.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
-            if (!tmp.renameTo(dest)) {
-                tmp.copyTo(dest, overwrite = true)
-                tmp.delete()
-            }
-        }
-        if (!jarFile.exists() || jarFile.length() == 0L) {
-            download("https://raw.githubusercontent.com/ganjarboy033/lib/main/classes3.jar", jarFile)
-        }
-        if (!soFile.exists() || soFile.length() == 0L) {
-            download("https://raw.githubusercontent.com/ganjarboy033/lib/main/libtdjni.so", soFile)
-        }
-    }
-}
-
-tasks.named("preBuild") {
-    dependsOn(fetchTdlib)
+    // TDLib multi-ABI (armeabi-v7a & arm64-v8a) via Maven Central
+    implementation("io.github.tdlib-android:core:0.1.7")
 }
 
